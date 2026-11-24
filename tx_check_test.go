@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -191,6 +192,116 @@ func TestTx_Check_WritableTx(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestTx_Check_RandomData ensures that Check passes on a db with random
+// buckets and data, with the freelist that was synced as well as with one
+// that is reconstructed, and that the reconstructed freelist has the same
+// number of free pages as the synced one, plus the pages which the synced one
+// was stored in.
+func TestTx_Check_RandomData(t *testing.T) {
+	seed := time.Now().UnixNano()
+	t.Logf("seed: %d", seed)
+	rng := rand.New(rand.NewSource(seed))
+	randBytes := func(n int) []byte {
+		b := make([]byte, n)
+		_, _ = rng.Read(b)
+		return b
+	}
+
+	db := btesting.MustCreateDB(t)
+
+	// t.Failed() returns false during panicking, so the db file needs to
+	// be saved forcibly on panicking.
+	panicked := true
+	defer func() {
+		if t.Failed() || panicked {
+			backupDB(t, db.Path(), testResultsDirectory(t))
+		}
+	}()
+
+	// Create buckets that span multiple levels of branch pages, with
+	// values that need overflow pages and with buckets nested three
+	// levels deep, both inline ones and ones with pages of their own.
+	bucketCount := 4 + rng.Intn(4)
+	for round := 0; round < 5+rng.Intn(5); round++ {
+		err := db.Update(func(tx *bbolt.Tx) error {
+			for i := 0; i < bucketCount; i++ {
+				top, err := tx.CreateBucketIfNotExists([]byte(fmt.Sprintf("top-%d", i)))
+				if err != nil {
+					return err
+				}
+				for j := 0; j < 100+rng.Intn(400); j++ {
+					if err := top.Put(randBytes(16), randBytes(1+rng.Intn(200))); err != nil {
+						return err
+					}
+				}
+
+				nested, err := top.CreateBucketIfNotExists([]byte(fmt.Sprintf("nested-%d", rng.Intn(4))))
+				if err != nil {
+					return err
+				}
+				if err := nested.Put(randBytes(8), randBytes(1+rng.Intn(5*4096))); err != nil {
+					return err
+				}
+
+				// A bucket only stays inline as long as it is small,
+				// so depending on how much data it gets, the bucket
+				// on the third level is inline or not, or it stops
+				// being inline in one of the rounds.
+				deep, err := nested.CreateBucketIfNotExists([]byte(fmt.Sprintf("deep-%d", rng.Intn(3))))
+				if err != nil {
+					return err
+				}
+				for j := 0; j < rng.Intn(30); j++ {
+					if err := deep.Put(randBytes(8), randBytes(1+rng.Intn(64))); err != nil {
+						return err
+					}
+				}
+
+				// This one is always inline.
+				inline, err := top.CreateBucketIfNotExists([]byte("inline"))
+				if err != nil {
+					return err
+				}
+				if err := inline.Put([]byte("key"), []byte("value")); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		require.NoError(t, err)
+	}
+
+	// Free a good number of pages.
+	err := db.Update(func(tx *bbolt.Tx) error {
+		for i := 0; i < bucketCount; i += 2 {
+			if err := tx.DeleteBucket([]byte(fmt.Sprintf("top-%d", i))); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	require.NoError(t, err)
+
+	db.MustCheck()
+	db.MustClose()
+
+	freePages, freelistPages := mustReadFreelist(t, db.Path())
+	require.NotEmpty(t, freePages)
+
+	// Without a freelist in the db file, it is reconstructed on open from
+	// the pages that the check doesn't reach. Clearing the freelist only
+	// removes the reference to it from the meta pages, so the pages it was
+	// stored in aren't reachable anymore and become free as well.
+	require.NoError(t, surgeon.ClearFreelist(db.Path()))
+	db.SetOptions(&bbolt.Options{NoFreelistSync: true})
+	db.MustReopen()
+	require.Equal(t, len(freePages)+len(freelistPages), db.Stats().FreePageN)
+
+	db.MustCheck()
+	db.MustClose()
+	panicked = false
+}
+
 func TestTx_RecursivelyCheckPages_MisplacedPage(t *testing.T) {
 	db := btesting.MustCreateDB(t)
 	db.ForceDisableStrictMode()
@@ -335,6 +446,88 @@ func TestTx_Check_ReachableFreedOverflowPage(t *testing.T) {
 		require.EqualError(t, cErrs[0], fmt.Sprintf("page %d: reachable freed", overflowPageId))
 		return nil
 	}))
+}
+
+// TestTx_Check_EmptyBranchPage ensures that Check reports a branch page that
+// has no elements, which leaves the pages below it unreachable.
+func TestTx_Check_EmptyBranchPage(t *testing.T) {
+	testCases := []struct {
+		name             string
+		withNestedBucket bool
+	}{
+		{name: "without nested bucket"},
+		{name: "with nested bucket", withNestedBucket: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			bucketName := []byte("data")
+			db := btesting.MustCreateDBWithOption(t, &bbolt.Options{PageSize: 4096})
+
+			// Each page can hold roughly 20 key/values pair, so 100 such
+			// key/value pairs will consume about 5 leaf pages.
+			err := db.Fill(bucketName, 1, 100,
+				func(tx int, k int) []byte { return []byte(fmt.Sprintf("%04d", k)) },
+				func(tx int, k int) []byte { return make([]byte, 100) },
+			)
+			require.NoError(t, err)
+
+			if tc.withNestedBucket {
+				// "00" sorts before all the keys above ("0000" to
+				// "0099"), so the nested bucket is in the leftmost
+				// leaf page.
+				require.NoError(t, db.Update(func(tx *bbolt.Tx) error {
+					_, err := tx.Bucket(bucketName).CreateBucket([]byte("00"))
+					return err
+				}))
+			}
+
+			rootPageId := mustGetBucketRootPage(t, db.DB, bucketName)
+			rootPage, rootPageBuf, err := guts_cli.ReadPage(db.Path(), uint64(rootPageId))
+			require.NoError(t, err)
+			require.True(t, rootPage.IsBranchPage())
+			rootPage.SetCount(0)
+			require.NoError(t, guts_cli.WritePage(db.Path(), rootPageBuf))
+
+			require.NoError(t, db.View(func(tx *bbolt.Tx) error {
+				var cErrs []error
+				for cErr := range tx.Check() {
+					cErrs = append(cErrs, cErr)
+				}
+				// The pages below the branch page are reported as
+				// well, as they are unreachable.
+				require.Greater(t, len(cErrs), 1)
+				require.EqualError(t, cErrs[0], fmt.Sprintf("page %d: branch page has no elements (stack: [%d])", rootPageId, rootPageId))
+				for _, cErr := range cErrs[1:] {
+					require.ErrorContains(t, cErr, "unreachable unfreed")
+				}
+				return nil
+			}))
+
+			// Manually close the db, otherwise the PostTestCleanup will
+			// check the db again and accordingly fail the test.
+			db.MustClose()
+		})
+	}
+}
+
+// mustReadFreelist reads the freelist in the db file and returns the free
+// pages, along with the pages that the freelist itself is stored in.
+//
+// TODO: read the freelist with the codec once it is extracted, see
+// https://github.com/etcd-io/bbolt/pull/1344.
+func mustReadFreelist(t testing.TB, path string) (freePages, freelistPages []common.Pgid) {
+	meta, _, err := guts_cli.GetActiveMetaPage(path)
+	require.NoError(t, err)
+
+	freelistPage, _, err := guts_cli.ReadPage(path, uint64(meta.Freelist()))
+	require.NoError(t, err)
+	require.True(t, freelistPage.IsFreelistPage())
+
+	freePages = slices.Sorted(slices.Values(freelistPage.FreelistPageIds()))
+	for i := common.Pgid(0); i <= common.Pgid(freelistPage.Overflow()); i++ {
+		freelistPages = append(freelistPages, meta.Freelist()+i)
+	}
+	return freePages, freelistPages
 }
 
 // corruptRandomLeafPage corrupts one random leaf page.
