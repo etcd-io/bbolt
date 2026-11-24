@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,8 +20,18 @@ import (
 // every page they consist of, and that the freelist is reconstructed from the
 // pages that aren't reached.
 func TestTx_recursivelyCheckBucket(t *testing.T) {
+	// A page size below the one of the OS results in pages that don't
+	// start at an OS page boundary, which prefetching has to deal with.
+	for _, pageSize := range []int{0, 1024} {
+		t.Run(fmt.Sprintf("pageSize=%d", pageSize), func(t *testing.T) {
+			testRecursivelyCheckBucket(t, pageSize)
+		})
+	}
+}
+
+func testRecursivelyCheckBucket(t *testing.T, pageSize int) {
 	path := filepath.Join(t.TempDir(), "db")
-	db, err := Open(path, 0600, nil)
+	db, err := Open(path, 0600, &Options{PageSize: pageSize})
 	require.NoError(t, err)
 	defer func() {
 		require.NoError(t, db.Close())
@@ -169,7 +180,9 @@ func TestTx_recursivelyCheckBucket(t *testing.T) {
 // saveDBFile copies the db file to a directory that outlives the test, so
 // that a failure can be looked into.
 func saveDBFile(t *testing.T, path string) {
-	dir, err := os.MkdirTemp(os.Getenv("RESULTS_DIR"), "bbolt-"+t.Name()+"-*")
+	// The name of a subtest contains a path separator.
+	name := strings.ReplaceAll(t.Name(), "/", "_")
+	dir, err := os.MkdirTemp(os.Getenv("RESULTS_DIR"), "bbolt-"+name+"-*")
 	require.NoError(t, err)
 
 	backupPath := filepath.Join(dir, "db.bak")
