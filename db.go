@@ -272,6 +272,8 @@ func Open(path string, mode os.FileMode, options *Options) (db *DB, err error) {
 	} else if info.Size() == 0 {
 		// Initialize new files with meta pages.
 		if err = db.init(); err != nil {
+			// truncate the partially written file, so the next Open can initialize it again
+			_ = db.file.Truncate(0)
 			// clean up file descriptor on initialization fail
 			_ = db.close()
 			lg.Errorf("failed to initialize db file (%s): %v", path, err)
