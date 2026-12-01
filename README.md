@@ -555,7 +555,7 @@ Say you had a multi-tenant application where the root-level bucket was the accou
 ```go
 
 // createUser creates a new user in the given account.
-func createUser(accountID int, u *User) error {
+func createUser(accountID uint64, u *User) error {
     // Start the transaction.
     tx, err := db.Begin(true)
     if err != nil {
