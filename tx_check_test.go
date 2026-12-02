@@ -3,6 +3,7 @@ package bbolt_test
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -11,6 +12,7 @@ import (
 	berrors "go.etcd.io/bbolt/errors"
 	"go.etcd.io/bbolt/internal/btesting"
 	"go.etcd.io/bbolt/internal/common"
+	"go.etcd.io/bbolt/internal/freelist"
 	"go.etcd.io/bbolt/internal/guts_cli"
 	"go.etcd.io/bbolt/internal/surgeon"
 )
@@ -265,6 +267,73 @@ func TestTx_RecursivelyCheckPages_CorruptedLeaf(t *testing.T) {
 		return nil
 	}))
 	require.NoError(t, db.Close())
+}
+
+func TestTx_Check_ReachableFreedOverflowPage(t *testing.T) {
+	bucketName := []byte("data")
+	opts := &bbolt.Options{PageSize: 4096}
+	db := btesting.MustCreateDBWithOption(t, opts)
+	db.ForceDisableStrictMode()
+
+	// Write a value larger than one page so its leaf spans multiple pages (overflow > 0).
+	err := db.Update(func(tx *bbolt.Tx) error {
+		b, err := tx.CreateBucket(bucketName)
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte("big"), make([]byte, 10000))
+	})
+	require.NoError(t, err)
+
+	// Confirm the healthy database passes Tx.Check with zero errors.
+	require.NoError(t, db.View(func(tx *bbolt.Tx) error {
+		for cErr := range tx.Check() {
+			return cErr
+		}
+		return nil
+	}))
+
+	leafPageId := mustGetBucketRootPage(t, db.DB, bucketName)
+	path := db.Path()
+	require.NoError(t, db.Close())
+
+	leafPage, _, err := guts_cli.ReadPage(path, uint64(leafPageId))
+	require.NoError(t, err)
+	require.True(t, leafPage.IsLeafPage())
+	require.Greater(t, leafPage.Overflow(), uint32(0), "expected multi-page leaf with overflow > 0")
+	overflowPageId := leafPageId + 1
+
+	// Corrupt the on-disk freelist so an in-use overflow page is also marked freed.
+	meta, _, err := guts_cli.GetActiveMetaPage(path)
+	require.NoError(t, err)
+	flPageId := meta.Freelist()
+	require.NotEqual(t, common.PgidNoFreelist, flPageId)
+
+	flPage, flBuf, err := guts_cli.ReadPage(path, uint64(flPageId))
+	require.NoError(t, err)
+	require.True(t, flPage.IsFreelistPage())
+
+	ids := append([]common.Pgid(nil), flPage.FreelistPageIds()...)
+	ids = append(ids, overflowPageId)
+	slices.Sort(ids)
+	fl := freelist.NewArrayFreelist()
+	fl.Init(ids)
+	fl.Write(flPage)
+	require.NoError(t, guts_cli.WritePage(path, flBuf))
+
+	corruptDB := btesting.MustOpenDBWithOption(t, path, opts)
+	corruptDB.ForceDisableStrictMode()
+	defer corruptDB.MustClose()
+
+	require.NoError(t, corruptDB.View(func(tx *bbolt.Tx) error {
+		var cErrs []error
+		for cErr := range tx.Check() {
+			cErrs = append(cErrs, cErr)
+		}
+		require.Len(t, cErrs, 1)
+		require.EqualError(t, cErrs[0], fmt.Sprintf("page %d: reachable freed", overflowPageId))
+		return nil
+	}))
 }
 
 // corruptRandomLeafPage corrupts one random leaf page.
