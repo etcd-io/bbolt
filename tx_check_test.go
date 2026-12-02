@@ -314,6 +314,7 @@ func TestTx_Check_ReachableFreedOverflowPage(t *testing.T) {
 	require.True(t, flPage.IsFreelistPage())
 
 	ids := append([]common.Pgid(nil), flPage.FreelistPageIds()...)
+	t.Log("Intentionally add a reachable page ID into the free list")
 	ids = append(ids, overflowPageId)
 	slices.Sort(ids)
 	fl := freelist.NewArrayFreelist()
