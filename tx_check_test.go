@@ -3,6 +3,7 @@ package bbolt_test
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -10,6 +11,7 @@ import (
 	"go.etcd.io/bbolt"
 	"go.etcd.io/bbolt/internal/btesting"
 	"go.etcd.io/bbolt/internal/common"
+	"go.etcd.io/bbolt/internal/freelist"
 	"go.etcd.io/bbolt/internal/guts_cli"
 )
 
@@ -158,6 +160,70 @@ func TestTx_Check_Panic(t *testing.T) {
 }
 
 // corruptRandomLeafPage corrupts one random leaf page.
+func TestTx_Check_ReachableFreedOverflowPage(t *testing.T) {
+	bucketName := []byte("data")
+	opts := &bbolt.Options{PageSize: 4096}
+	db := btesting.MustCreateDBWithOption(t, opts)
+	db.ForceDisableStrictMode()
+
+	err := db.Update(func(tx *bbolt.Tx) error {
+		b, err := tx.CreateBucket(bucketName)
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte("big"), make([]byte, 10000))
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, db.View(func(tx *bbolt.Tx) error {
+		for cErr := range tx.Check() {
+			return cErr
+		}
+		return nil
+	}))
+
+	leafPageID := mustGetBucketRootPage(t, db.DB, bucketName)
+	path := db.Path()
+	require.NoError(t, db.Close())
+
+	leafPage, _, err := guts_cli.ReadPage(path, uint64(leafPageID))
+	require.NoError(t, err)
+	require.True(t, leafPage.IsLeafPage())
+	require.Greater(t, leafPage.Overflow(), uint32(0))
+	overflowPageID := leafPageID + 1
+
+	meta, _, err := guts_cli.GetActiveMetaPage(path)
+	require.NoError(t, err)
+	freelistPageID := meta.Freelist()
+	require.NotEqual(t, common.PgidNoFreelist, freelistPageID)
+
+	freelistPage, freelistBuf, err := guts_cli.ReadPage(path, uint64(freelistPageID))
+	require.NoError(t, err)
+	require.True(t, freelistPage.IsFreelistPage())
+
+	ids := append([]common.Pgid(nil), freelistPage.FreelistPageIds()...)
+	ids = append(ids, overflowPageID)
+	slices.Sort(ids)
+	freeList := freelist.NewArrayFreelist()
+	freeList.Init(ids)
+	freeList.Write(freelistPage)
+	require.NoError(t, guts_cli.WritePage(path, freelistBuf))
+
+	corruptDB := btesting.MustOpenDBWithOption(t, path, opts)
+	corruptDB.ForceDisableStrictMode()
+	defer corruptDB.MustClose()
+
+	require.NoError(t, corruptDB.View(func(tx *bbolt.Tx) error {
+		var checkErrors []error
+		for checkErr := range tx.Check() {
+			checkErrors = append(checkErrors, checkErr)
+		}
+		require.Len(t, checkErrors, 1)
+		require.EqualError(t, checkErrors[0], fmt.Sprintf("page %d: reachable freed", overflowPageID))
+		return nil
+	}))
+}
+
 func corruptRandomLeafPageInBucket(t testing.TB, db *bbolt.DB, bucketName []byte) (victimPageId common.Pgid, validPageIds []common.Pgid) {
 	bucketRootPageId := mustGetBucketRootPage(t, db, bucketName)
 	bucketRootPage, _, err := guts_cli.ReadPage(db.Path(), uint64(bucketRootPageId))
