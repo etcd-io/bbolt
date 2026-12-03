@@ -719,35 +719,37 @@ func TestBucket_DeleteBucket_Nested2(t *testing.T) {
 func TestBucket_DeleteBucket_Large(t *testing.T) {
 	db := btesting.MustCreateDB(t)
 
-	if err := db.Update(func(tx *bolt.Tx) error {
+	require.NoError(t, db.Update(func(tx *bolt.Tx) error {
 		widgets, err := tx.CreateBucket([]byte("widgets"))
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
 
 		foo, err := widgets.CreateBucket([]byte("foo"))
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
 
 		for i := 0; i < 1000; i++ {
 			if err := foo.Put([]byte(fmt.Sprintf("%d", i)), []byte(fmt.Sprintf("%0100d", i))); err != nil {
-				t.Fatal(err)
+				return err
 			}
 		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
 
-	if err := db.Update(func(tx *bolt.Tx) error {
-		if err := tx.DeleteBucket([]byte("widgets")); err != nil {
-			t.Fatal(err)
+		// Deleting "bar" shifts "foo" in the in-memory node of "widgets",
+		// which used to make DeleteBucket skip "foo".
+		_, err = widgets.CreateBucket([]byte("bar"))
+		return err
+	}))
+
+	require.NoError(t, db.Update(func(tx *bolt.Tx) error {
+		// Modify "widgets" so that its node is in memory when it is deleted.
+		widgets := tx.Bucket([]byte("widgets"))
+		if err := widgets.Put([]byte("key"), []byte("value")); err != nil {
+			return err
 		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+		return tx.DeleteBucket([]byte("widgets"))
+	}))
 }
 
 // Ensure that a simple value retrieved via Bucket() returns a nil.
