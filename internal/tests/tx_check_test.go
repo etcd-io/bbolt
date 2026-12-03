@@ -1,6 +1,7 @@
 package tests_test
 
 import (
+	"encoding/binary"
 	"fmt"
 	"testing"
 
@@ -84,4 +85,73 @@ func TestTx_RecursivelyCheckPages_CorruptedLeaf(t *testing.T) {
 		return nil
 	}))
 	require.NoError(t, db.Close())
+}
+
+func TestTx_Check_ReachableFreedOverflowPage(t *testing.T) {
+	db := btesting.MustCreateDB(t)
+	require.NoError(t, db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("data"))
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte("big"), make([]byte, 10000))
+	}))
+
+	require.NoError(t, db.View(func(tx *bolt.Tx) error {
+		for err := range tx.Check() {
+			return err
+		}
+		return nil
+	}))
+	require.NoError(t, db.Close())
+
+	path := db.Path()
+	xray := surgeon.NewXRay(path)
+	pages, err := xray.FindPathsToKey([]byte("big"))
+	require.NoError(t, err)
+	require.Len(t, pages, 1)
+
+	leafPageId := pages[0][len(pages[0])-1]
+	leafPage, _, err := guts_cli.ReadPage(path, uint64(leafPageId))
+	require.NoError(t, err)
+	require.Equal(t, "leaf", leafPage.Type())
+	require.Positive(t, leafPage.Overflow())
+	overflowPageId := leafPageId + guts_cli.Pgid(1)
+
+	page0, buf0, err := guts_cli.ReadPage(path, 0)
+	require.NoError(t, err)
+	page1, buf1, err := guts_cli.ReadPage(path, 1)
+	require.NoError(t, err)
+	meta0 := guts_cli.LoadPageMeta(buf0)
+	meta1 := guts_cli.LoadPageMeta(buf1)
+	_ = page0
+	_ = page1
+	activeMeta := meta0
+	if meta1.Txid() > meta0.Txid() {
+		activeMeta = meta1
+	}
+	freelistPageId := activeMeta.FreelistPageId()
+	require.NotZero(t, freelistPageId)
+
+	freelistPage, freelistBuf, err := guts_cli.ReadPage(path, uint64(freelistPageId))
+	require.NoError(t, err)
+	require.Equal(t, "freelist", freelistPage.Type())
+
+	count := freelistPage.FreelistPageCount()
+	require.Less(t, count, 0xFFFF)
+	binary.LittleEndian.PutUint16(freelistBuf[10:12], uint16(count+1))
+	binary.LittleEndian.PutUint64(freelistBuf[16+count*8:], uint64(overflowPageId))
+	require.NoError(t, guts_cli.WritePage(path, freelistBuf))
+
+	db.MustReopen()
+	defer db.MustClose()
+	require.NoError(t, db.View(func(tx *bolt.Tx) error {
+		var checkErrors []error
+		for err := range tx.Check() {
+			checkErrors = append(checkErrors, err)
+		}
+		require.Len(t, checkErrors, 1)
+		require.EqualError(t, checkErrors[0], fmt.Sprintf("page %d: reachable freed", overflowPageId))
+		return nil
+	}))
 }

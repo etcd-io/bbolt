@@ -85,19 +85,20 @@ func (tx *Tx) checkBucket(b *Bucket, reachable map[pgid]*page, freed map[pgid]bo
 			ch <- fmt.Errorf("page %d: out of bounds: %d (stack: %v)", int(p.id), int(b.tx.meta.pgid), stack)
 		}
 
-		// Ensure each page is only referenced once.
+		// Ensure each page is only referenced once and is not on the freelist.
 		for i := pgid(0); i <= pgid(p.overflow); i++ {
 			var id = p.id + i
 			if _, ok := reachable[id]; ok {
 				ch <- fmt.Errorf("page %d: multiple references (stack: %v)", int(id), stack)
 			}
 			reachable[id] = p
+			if freed[id] {
+				ch <- fmt.Errorf("page %d: reachable freed", int(id))
+			}
 		}
 
 		// We should only encounter un-freed leaf and branch pages.
-		if freed[p.id] {
-			ch <- fmt.Errorf("page %d: reachable freed", int(p.id))
-		} else if (p.flags&branchPageFlag) == 0 && (p.flags&leafPageFlag) == 0 {
+		if !freed[p.id] && (p.flags&branchPageFlag) == 0 && (p.flags&leafPageFlag) == 0 {
 			ch <- fmt.Errorf("page %d: invalid type: %s (stack: %v)", int(p.id), p.typ(), stack)
 		}
 	})

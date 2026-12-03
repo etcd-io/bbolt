@@ -64,6 +64,10 @@ func (m *Meta) RootBucket() *Bucket {
 	return &m.root
 }
 
+func (m *Meta) FreelistPageId() Pgid {
+	return m.freelist
+}
+
 func (m *Meta) Txid() uint64 {
 	return uint64(m.txid)
 }
