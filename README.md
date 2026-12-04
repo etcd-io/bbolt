@@ -155,7 +155,7 @@ Bolt allows only one read-write transaction at a time but allows as many
 read-only transactions as you want at a time. Each transaction has a consistent
 view of the data as it existed when the transaction started.
 
-Individual transactions and all objects created from them (e.g. buckets, keys)
+Individual transactions and all objects created from them (e.g., buckets and keys)
 are not thread-safe. To work with data in multiple goroutines you must start
 a transaction for each one or use locking to ensure only one goroutine accesses
 a transaction at a time. Creating a transaction from the `DB` is thread-safe.
@@ -339,7 +339,7 @@ db.Update(func(tx *bolt.Tx) error {
 })
 ```
 
-This will set the value of the `"answer"` key to `"42"` in the `MyBucket`
+This sets the value associated with the `"answer"` key to `"42"` in the `MyBucket`
 bucket. To retrieve this value, we can use the `Bucket.Get()` function:
 
 ```go
@@ -374,7 +374,7 @@ transaction is open. If you need to use a value outside of the transaction
 then you must use `copy()` to copy it to another byte slice.
 
 
-### Autoincrementing integer for the bucket
+### Auto-incrementing integers for bucket keys
 By using the `NextSequence()` function, you can let Bolt determine a sequence
 which can be used as the unique identifier for your key/value pairs. See the
 example below.
@@ -420,7 +420,7 @@ type User struct {
 ### Iterating over keys
 
 Bolt stores its keys in byte-sorted order within a bucket. This makes sequential
-iteration over these keys extremely fast. To iterate over keys we'll use a
+iteration over these keys extremely fast. To iterate over keys, we'll use a
 `Cursor`:
 
 ```go
@@ -491,9 +491,9 @@ db.View(func(tx *bolt.Tx) error {
 
 #### Range scans
 
-Another common use case is scanning over a range such as a time range. If you
-use a sortable time encoding such as RFC3339 then you can query a specific
-date range like this:
+Another common use case is scanning a range of keys, such as a time range. If you
+use a sortable time encoding such as RFC3339, you can query a specific
+date range as follows:
 
 ```go
 db.View(func(tx *bolt.Tx) error {
@@ -513,7 +513,7 @@ db.View(func(tx *bolt.Tx) error {
 })
 ```
 
-Note that, while RFC3339 is sortable, the Golang implementation of RFC3339Nano does not use a fixed number of digits after the decimal point and is therefore not sortable.
+Note that although RFC3339 timestamps are sortable, Go's implementation of RFC3339Nano does not use a fixed number of digits after the decimal point, making its timestamps unsuitable for lexicographical sorting.
 
 
 #### ForEach()
@@ -534,8 +534,8 @@ db.View(func(tx *bolt.Tx) error {
 })
 ```
 
-Please note that keys and values in `ForEach()` are only valid while
-the transaction is open. If you need to use a key or value outside of
+Please note that the keys and values returned by `ForEach()` are only valid while
+the transaction remains open. If you need to use a key or value outside of
 the transaction, you must use `copy()` to copy it to another byte
 slice.
 
@@ -555,7 +555,7 @@ Say you had a multi-tenant application where the root-level bucket was the accou
 ```go
 
 // createUser creates a new user in the given account.
-func createUser(accountID int, u *User) error {
+func createUser(accountID uint64, u *User) error {
     // Start the transaction.
     tx, err := db.Begin(true)
     if err != nil {
@@ -564,10 +564,10 @@ func createUser(accountID int, u *User) error {
     defer tx.Rollback()
 
     // Retrieve the root bucket for the account.
-    // Assume this has already been created when the account was set up.
+    // Assume this bucket was created when the account was set up.
     root := tx.Bucket([]byte(strconv.FormatUint(accountID, 10)))
 
-    // Setup the users bucket.
+    // Set up the users bucket.
     bkt, err := root.CreateBucketIfNotExists([]byte("USERS"))
     if err != nil {
         return err
@@ -580,7 +580,7 @@ func createUser(accountID int, u *User) error {
     }
     u.ID = userID
 
-    // Marshal and save the encoded user.
+    // Marshal the user and save the resulting bytes.
     if buf, err := json.Marshal(u); err != nil {
         return err
     } else if err := bkt.Put([]byte(strconv.FormatUint(u.ID, 10)), buf); err != nil {
@@ -645,9 +645,9 @@ function.
 ### Statistics
 
 The database keeps a running count of many of the internal operations it
-performs so you can better understand what's going on. By grabbing a snapshot
-of these stats at two points in time we can see what operations were performed
-in that time range.
+performs so you can better understand what's going on. By taking snapshots
+of these statistics at two different points in time, we can determine which operations were performed
+during that interval.
 
 For example, we could start a goroutine to log stats every 10 seconds:
 
@@ -681,8 +681,8 @@ or to provide an HTTP endpoint that will perform a fixed-length sample.
 
 Sometimes it is useful to create a shared, read-only Bolt database. To do this,
 set the `Options.ReadOnly` flag when opening your database. Read-only mode
-uses a shared lock to allow multiple processes to read from the database but
-it will block any processes from opening the database in read-write mode.
+uses a shared lock, allowing multiple processes to read from the database while
+preventing processes from opening it in read-write mode.
 
 ```go
 db, err := bolt.Open("my.db", 0600, &bolt.Options{ReadOnly: true})
@@ -694,10 +694,10 @@ if err != nil {
 ### Mobile Use (iOS/Android)
 
 Bolt is able to run on mobile devices by leveraging the binding feature of the
-[gomobile](https://github.com/golang/mobile) tool. Create a struct that will
-contain your database logic and a reference to a `*bolt.DB` with a initializing
-constructor that takes in a filepath where the database file will be stored.
-Neither Android nor iOS require extra permissions or cleanup from using this method.
+[gomobile](https://github.com/golang/mobile) tool. Create a struct that 
+contains your database logic and a reference to a `*bolt.DB`. Provide a
+constructor that initializes the struct and accepts the file path where the database file will be stored.
+Neither Android nor iOS requires extra permissions or cleanup from using this method.
 
 ```go
 func NewBoltDB(filepath string) *BoltDB {
@@ -861,8 +861,8 @@ Here are a few things to note when evaluating and using Bolt:
   buckets that have random inserts will cause your database to have very poor
   page utilization.
 
-* Use larger buckets in general. Smaller buckets causes poor page utilization
-  once they become larger than the page size (typically 4KB).
+* Use larger buckets in general. Smaller buckets cause poor page utilization
+  once they grow larger than the page size (typically 4 KB).
 
 * Bulk loading a lot of random writes into a new bucket can be slow as the
   page will not split until the transaction is committed. Randomly inserting
@@ -909,13 +909,13 @@ Here are a few things to note when evaluating and using Bolt:
 
 ## Reading the Source
 
-Bolt is a relatively small code base (<5KLOC) for an embedded, serializable,
-transactional key/value database so it can be a good starting point for people
-interested in how databases work.
+Bolt has a relatively small code base (<5KLOC) for an embedded, serializable,
+transactional key/value database, making it a good starting point for anyone
+interested in learning how databases work.
 
-The best places to start are the main entry points into Bolt:
+The best places to start are Bolt's main entry points:
 
-- `Open()` - Initializes the reference to the database. It's responsible for
+- `Open()` - Initializes the database reference. It's responsible for
   creating the database if it doesn't exist, obtaining an exclusive lock on the
   file, reading the meta pages, & memory-mapping the file.
 
@@ -926,8 +926,8 @@ The best places to start are the main entry points into Bolt:
   transaction.
 
 - `Bucket.Put()` - Writes a key/value pair into a bucket. After validating the
-  arguments, a cursor is used to traverse the B+tree to the page and position
-  where the key & value will be written. Once the position is found, the bucket
+  arguments, a cursor traverses the B+tree to locate the page and position
+  where the key and value will be written. Once the position is found, the bucket
   materializes the underlying page and the page's parent pages into memory as
   "nodes". These nodes are where mutations occur during read-write transactions.
   These changes get flushed to disk during commit.
@@ -958,12 +958,12 @@ them via pull request.
 
 ## Known Issues
 
-- bbolt might run into data corruption issue on Linux when the feature
+- bbolt might encounter a data corruption issue on Linux when the feature
   [ext4: fast commit](https://lwn.net/Articles/842385/), which was introduced in
-  linux kernel version v5.10, is enabled. The fixes to the issue are included in
-  stable LTS patchlevels 5.10.94+ and 5.15.17+ (ftruncate tracking), plus
+  Linux kernel version v5.10, is enabled. The fixes to the issue are included in
+  stable LTS patch levels 5.10.94+ and 5.15.17+ (ftruncate tracking), plus
   5.15.27+ (ineligible-commit fallback). Linux 5.17 includes these fixes as
-  well, but 5.17 is not an LTS release. Please refer to links below,
+  well, but 5.17 is not an LTS release. Please refer to the links below,
 
   * [ext4: fast commit may miss tracking unwritten range during ftruncate](https://lore.kernel.org/linux-ext4/20211223032337.5198-3-yinxin.x@bytedance.com/)
     * [5.10.94 stable backport](https://lore.kernel.org/stable/20220124184041.063143682@linuxfoundation.org/)
@@ -981,15 +981,15 @@ them via pull request.
 
 Below is a list of public, open source projects that use Bolt:
 
-* [Algernon](https://github.com/xyproto/algernon) - A HTTP/2 web server with built-in support for Lua. Uses BoltDB as the default database backend.
+* [Algernon](https://github.com/xyproto/algernon) - An HTTP/2 web server with built-in support for Lua. Uses BoltDB as the default database backend.
 * [Bazil](https://bazil.org/) - A file system that lets your data reside where it is most convenient for it to reside.
-* [bolter](https://github.com/hasit/bolter) - Command-line app for viewing BoltDB file in your terminal.
+* [bolter](https://github.com/hasit/bolter) - Command-line app for viewing a BoltDB file in your terminal.
 * [boltcli](https://github.com/spacewander/boltcli) - the redis-cli for boltdb with Lua script support.
 * [BoltHold](https://github.com/timshannon/bolthold) - An embeddable NoSQL store for Go types built on BoltDB
 * [BoltStore](https://github.com/yosssi/boltstore) - Session store using Bolt.
 * [Boltdb Boilerplate](https://github.com/bobintornado/boltdb-boilerplate) - Boilerplate wrapper around bolt aiming to make simple calls one-liners.
-* [BoltDbWeb](https://github.com/evnix/boltdbweb) - A web based GUI for BoltDB files.
-* [BoltDB Viewer](https://github.com/zc310/rich_boltdb) - A BoltDB Viewer Can run on Windows、Linux、Android system.
+* [BoltDbWeb](https://github.com/evnix/boltdbweb) - A web-based GUI for BoltDB files.
+* [BoltDB Viewer](https://github.com/zc310/rich_boltdb) - A BoltDB viewer that can run on Windows, Linux, and Android systems.
 * [bleve](http://www.blevesearch.com/) - A pure Go search engine similar to ElasticSearch that uses Bolt as the default storage backend.
 * [bstore](https://github.com/mjl-/bstore) - Database library storing Go values, with referential/unique/nonzero constraints, indices, automatic schema management with struct tags, and a query API.
 * [btcwallet](https://github.com/btcsuite/btcwallet) - A bitcoin wallet.
@@ -1008,7 +1008,7 @@ Below is a list of public, open source projects that use Bolt:
 * [Freehold](http://tshannon.bitbucket.org/freehold/) - An open, secure, and lightweight platform for your files and data.
 * [Go Report Card](https://goreportcard.com/) - Go code quality report cards as a (free and open source) service.
 * [GoWebApp](https://github.com/josephspurrier/gowebapp) - A basic MVC web application in Go using BoltDB.
-* [GoShort](https://github.com/pankajkhairnar/goShort) - GoShort is a URL shortener written in Golang and BoltDB for persistent key/value storage and for routing it's using high performent HTTPRouter.
+* [GoShort](https://github.com/pankajkhairnar/goShort) - GoShort is a URL shortener written in Golang and BoltDB for persistent key/value storage and for routing using it's high-performance HTTPRouter.
 * [gopherpit](https://github.com/gopherpit/gopherpit) - A web service to manage Go remote import paths with custom domains
 * [gokv](https://github.com/philippgille/gokv) - Simple key-value store abstraction and implementations for Go (Redis, Consul, etcd, bbolt, BadgerDB, LevelDB, Memcached, DynamoDB, S3, PostgreSQL, MongoDB, CockroachDB and many more)
 * [goraphdb](https://github.com/mstrYoda/goraphdb) - A graph database provides Cypher query, fluent builder and management UI.
