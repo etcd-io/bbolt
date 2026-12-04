@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,9 +12,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.etcd.io/bbolt"
+	berrors "go.etcd.io/bbolt/errors"
 	"go.etcd.io/bbolt/internal/btesting"
 	"go.etcd.io/bbolt/internal/common"
+	"go.etcd.io/bbolt/internal/freelist"
 	"go.etcd.io/bbolt/internal/guts_cli"
+	"go.etcd.io/bbolt/internal/surgeon"
 )
 
 func TestTx_Check_CorruptPage(t *testing.T) {
@@ -158,6 +162,182 @@ func TestTx_Check_Panic(t *testing.T) {
 	// Manually close the db, otherwise the PostTestCleanup will
 	// check the db again and accordingly fail the test.
 	db.MustClose()
+}
+
+// TestTx_Check_WritableTx ensures that Check isn't supported in a writable
+// transaction, while committing a writable transaction in strict mode, which
+// runs the check internally, still works.
+func TestTx_Check_WritableTx(t *testing.T) {
+	db := btesting.MustCreateDB(t)
+	db.StrictMode = true
+
+	err := db.Update(func(tx *bbolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("data"))
+		require.NoError(t, err)
+		require.NoError(t, b.Put([]byte("key"), []byte("value")))
+
+		var errs []error
+		for cErr := range tx.Check() {
+			errs = append(errs, cErr)
+		}
+		require.Equal(t, []error{berrors.ErrTxWritable}, errs)
+		return nil
+	})
+	require.NoError(t, err)
+
+	err = db.View(func(tx *bbolt.Tx) error {
+		for cErr := range tx.Check() {
+			return cErr
+		}
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+func TestTx_RecursivelyCheckPages_MisplacedPage(t *testing.T) {
+	db := btesting.MustCreateDB(t)
+	db.ForceDisableStrictMode()
+	require.NoError(t,
+		db.Fill([]byte("data"), 1, 10000,
+			func(tx int, k int) []byte { return []byte(fmt.Sprintf("%04d", k)) },
+			func(tx int, k int) []byte { return make([]byte, 100) },
+		))
+	require.NoError(t, db.Close())
+
+	xRay := surgeon.NewXRay(db.Path())
+
+	path1, err := xRay.FindPathsToKey([]byte("0451"))
+	require.NoError(t, err, "cannot find page that contains key:'0451'")
+	require.Len(t, path1, 1, "Expected only one page that contains key:'0451'")
+
+	path2, err := xRay.FindPathsToKey([]byte("7563"))
+	require.NoError(t, err, "cannot find page that contains key:'7563'")
+	require.Len(t, path2, 1, "Expected only one page that contains key:'7563'")
+
+	srcPage := path1[0][len(path1[0])-1]
+	targetPage := path2[0][len(path2[0])-1]
+	require.NoError(t, surgeon.CopyPage(db.Path(), srcPage, targetPage))
+
+	db.MustReopen()
+	db.ForceDisableStrictMode()
+	require.NoError(t, db.View(func(tx *bbolt.Tx) error {
+		// Collect all the errors.
+		var errors []error
+		for err := range tx.Check() {
+			errors = append(errors, err)
+		}
+		require.Len(t, errors, 1)
+		require.ErrorContains(t, errors[0], fmt.Sprintf("leaf page(%v) needs to be >= the key in the ancestor", targetPage))
+		return nil
+	}))
+	require.NoError(t, db.Close())
+}
+
+func TestTx_RecursivelyCheckPages_CorruptedLeaf(t *testing.T) {
+	db := btesting.MustCreateDB(t)
+	db.ForceDisableStrictMode()
+	require.NoError(t,
+		db.Fill([]byte("data"), 1, 10000,
+			func(tx int, k int) []byte { return []byte(fmt.Sprintf("%04d", k)) },
+			func(tx int, k int) []byte { return make([]byte, 100) },
+		))
+	require.NoError(t, db.Close())
+
+	xray := surgeon.NewXRay(db.Path())
+
+	path1, err := xray.FindPathsToKey([]byte("0451"))
+	require.NoError(t, err, "cannot find page that contains key:'0451'")
+	require.Len(t, path1, 1, "Expected only one page that contains key:'0451'")
+
+	srcPage := path1[0][len(path1[0])-1]
+	p, pbuf, err := guts_cli.ReadPage(db.Path(), uint64(srcPage))
+	require.NoError(t, err)
+	require.Positive(t, p.Count(), "page must be not empty")
+	p.LeafPageElement(p.Count() / 2).Key()[0] = 'z'
+	require.NoError(t, guts_cli.WritePage(db.Path(), pbuf))
+
+	db.MustReopen()
+	db.ForceDisableStrictMode()
+	require.NoError(t, db.View(func(tx *bbolt.Tx) error {
+		// Collect all the errors.
+		var errors []error
+		for err := range tx.Check() {
+			errors = append(errors, err)
+		}
+		require.Len(t, errors, 2)
+		require.ErrorContains(t, errors[0], fmt.Sprintf("leaf page(%v) needs to be < than key of the next element in ancestor", srcPage))
+		require.ErrorContains(t, errors[1], fmt.Sprintf("leaf page(%v) needs to be > (found <) than previous element", srcPage))
+		return nil
+	}))
+	require.NoError(t, db.Close())
+}
+
+func TestTx_Check_ReachableFreedOverflowPage(t *testing.T) {
+	bucketName := []byte("data")
+	opts := &bbolt.Options{PageSize: 4096}
+	db := btesting.MustCreateDBWithOption(t, opts)
+	db.ForceDisableStrictMode()
+
+	// Write a value larger than one page so its leaf spans multiple pages (overflow > 0).
+	err := db.Update(func(tx *bbolt.Tx) error {
+		b, err := tx.CreateBucket(bucketName)
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte("big"), make([]byte, 10000))
+	})
+	require.NoError(t, err)
+
+	// Confirm the healthy database passes Tx.Check with zero errors.
+	require.NoError(t, db.View(func(tx *bbolt.Tx) error {
+		for cErr := range tx.Check() {
+			return cErr
+		}
+		return nil
+	}))
+
+	leafPageId := mustGetBucketRootPage(t, db.DB, bucketName)
+	path := db.Path()
+	require.NoError(t, db.Close())
+
+	leafPage, _, err := guts_cli.ReadPage(path, uint64(leafPageId))
+	require.NoError(t, err)
+	require.True(t, leafPage.IsLeafPage())
+	require.Greater(t, leafPage.Overflow(), uint32(0), "expected multi-page leaf with overflow > 0")
+	overflowPageId := leafPageId + 1
+
+	// Corrupt the on-disk freelist so an in-use overflow page is also marked freed.
+	meta, _, err := guts_cli.GetActiveMetaPage(path)
+	require.NoError(t, err)
+	flPageId := meta.Freelist()
+	require.NotEqual(t, common.PgidNoFreelist, flPageId)
+
+	flPage, flBuf, err := guts_cli.ReadPage(path, uint64(flPageId))
+	require.NoError(t, err)
+	require.True(t, flPage.IsFreelistPage())
+
+	ids := append([]common.Pgid(nil), flPage.FreelistPageIds()...)
+	t.Log("Intentionally add a reachable page ID into the free list")
+	ids = append(ids, overflowPageId)
+	slices.Sort(ids)
+	fl := freelist.NewArrayFreelist()
+	fl.Init(ids)
+	fl.Write(flPage)
+	require.NoError(t, guts_cli.WritePage(path, flBuf))
+
+	corruptDB := btesting.MustOpenDBWithOption(t, path, opts)
+	corruptDB.ForceDisableStrictMode()
+	defer corruptDB.MustClose()
+
+	require.NoError(t, corruptDB.View(func(tx *bbolt.Tx) error {
+		var cErrs []error
+		for cErr := range tx.Check() {
+			cErrs = append(cErrs, cErr)
+		}
+		require.Len(t, cErrs, 1)
+		require.EqualError(t, cErrs[0], fmt.Sprintf("page %d: reachable freed", overflowPageId))
+		return nil
+	}))
 }
 
 // corruptRandomLeafPage corrupts one random leaf page.

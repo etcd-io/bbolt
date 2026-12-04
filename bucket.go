@@ -129,7 +129,7 @@ func (b *Bucket) Bucket(name []byte) *Bucket {
 	}
 
 	// Otherwise create a bucket and cache it.
-	var child = b.openBucket(v)
+	var child = openBucket(b.tx, v)
 	if b.buckets != nil {
 		b.buckets[string(name)] = child
 	}
@@ -137,10 +137,10 @@ func (b *Bucket) Bucket(name []byte) *Bucket {
 	return child
 }
 
-// Helper method that re-interprets a sub-bucket value
-// from a parent into a Bucket
-func (b *Bucket) openBucket(value []byte) *Bucket {
-	child := newBucket(b.tx)
+// openBucket re-interprets a sub-bucket value into a Bucket of the given
+// transaction. The value must remain valid for the lifetime of the transaction.
+func openBucket(tx *Tx, value []byte) *Bucket {
+	child := newBucket(tx)
 	child.initializeBucket(value)
 	return child
 }
@@ -269,7 +269,7 @@ func (b *Bucket) CreateBucketIfNotExists(key []byte) (rb *Bucket, err error) {
 	// Return an error if there is an existing non-bucket key.
 	if bytes.Equal(newKey, k) {
 		if (flags & common.BucketLeafFlag) != 0 {
-			var child = b.openBucket(v)
+			var child = openBucket(b.tx, v)
 			if b.buckets != nil {
 				b.buckets[string(newKey)] = child
 			}
@@ -330,16 +330,21 @@ func (b *Bucket) DeleteBucket(key []byte) (err error) {
 		return errors.ErrIncompatibleValue
 	}
 
-	// Recursively delete all child buckets.
+	// Recursively delete all child buckets. Collect the keys first, since
+	// deleting while iterating an in-memory node makes the cursor skip entries.
 	child := b.Bucket(newKey)
+	var childKeys [][]byte
 	err = child.ForEachBucket(func(k []byte) error {
-		if err := child.DeleteBucket(k); err != nil {
-			return fmt.Errorf("delete bucket: %s", err)
-		}
+		childKeys = append(childKeys, cloneBytes(k))
 		return nil
 	})
 	if err != nil {
 		return err
+	}
+	for _, k := range childKeys {
+		if err := child.DeleteBucket(k); err != nil {
+			return fmt.Errorf("delete bucket: %s", err)
+		}
 	}
 
 	// Remove cached copy.
@@ -728,7 +733,7 @@ func (b *Bucket) Stats() BucketStats {
 					if (e.Flags() & common.BucketLeafFlag) != 0 {
 						// For any bucket element, open the element value
 						// and recursively call Stats on the contained bucket.
-						subStats.Add(b.openBucket(e.Value()).Stats())
+						subStats.Add(openBucket(b.tx, e.Value()).Stats())
 					}
 				}
 			}
