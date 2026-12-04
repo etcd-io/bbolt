@@ -17,11 +17,23 @@ import (
 // Changing data while traversing with a cursor may cause it to be invalidated
 // and return unexpected keys and/or values. You must reposition your cursor
 // after mutating data.
+//
+// A Cursor must not be copied after first use: its search stack may point into
+// the Cursor's own storage, so a copy would share that storage with the original.
 type Cursor struct {
+	_            noCopy
 	bucket       *Bucket
 	stack        []elemRef
 	initialStack [16]elemRef
 }
+
+// noCopy may be embedded into structs which must not be copied after first use.
+// It has no size and only exists so that "go vet" (copylocks) reports copies.
+// See https://golang.org/issues/8005#issuecomment-190753527.
+type noCopy struct{}
+
+func (*noCopy) Lock()   {}
+func (*noCopy) Unlock() {}
 
 // Bucket returns the bucket that this cursor was created from.
 func (c *Cursor) Bucket() *Bucket {
