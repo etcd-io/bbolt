@@ -8,6 +8,7 @@ Note that we start to track changes starting from v1.3.7.
 - Fix [`Bucket.Stats()` panic on branch pages with zero elements](https://github.com/etcd-io/bbolt/pull/1173)
 - [Support Android platform](https://github.com/etcd-io/bbolt/pull/1161)
 - Fix [Check overflow pages for reachable-freed corruption in `Tx.Check`](https://github.com/etcd-io/bbolt/pull/1379)
+- Fix [persisting incorrect free page IDs when deleting a bucket with multiple nested buckets](https://github.com/etcd-io/bbolt/pull/1383)
 
 ### CMD
 - [Reject compacting a database onto itself](https://github.com/etcd-io/bbolt/pull/1297)
