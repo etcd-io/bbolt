@@ -24,6 +24,11 @@ var (
 	// ErrChecksum is returned when a checksum mismatch occurs on either of the two meta pages.
 	ErrChecksum = errors.New("checksum error")
 
+	// ErrFileTruncated is returned by Open when the database file is shorter than the high-water mark
+	// recorded in its newest valid meta page.
+	// Such a file would otherwise fault on the first access to a page past the end of the file.
+	ErrFileTruncated = errors.New("database file is truncated")
+
 	// ErrTimeout is returned when a database cannot obtain an exclusive lock
 	// on the data file after the timeout passed to Open().
 	ErrTimeout = errors.New("timeout")
