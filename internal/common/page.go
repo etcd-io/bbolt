@@ -388,6 +388,8 @@ func Mergepgids(dst, a, b Pgids) {
 	// Continue while there are elements in the lead.
 	for len(lead) > 0 {
 		// Merge largest prefix of lead that is ahead of follow[0].
+		// The search is written out by hand, as slices.BinarySearchFunc was
+		// measurably slower here.
 		low, high := 0, len(lead)
 		target := follow[0]
 		for low < high {
@@ -413,6 +415,10 @@ func Mergepgids(dst, a, b Pgids) {
 }
 
 // SearchBranchPageElements performs binary search on branch page elements.
+//
+// The page element searches cannot use slices.BinarySearchFunc: it passes
+// elements by value, but Key() locates the key relative to the element's
+// address in the page, so it must be called on the element in place.
 func (p *Page) SearchBranchPageElements(key []byte) (int, bool) {
 	inodes := p.BranchPageElements()
 	low, high := 0, len(inodes)

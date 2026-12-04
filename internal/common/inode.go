@@ -18,6 +18,10 @@ type Inode struct {
 type Inodes []Inode
 
 // Search returns the lowest index i where inodes[i].Key() >= key.
+//
+// Search and SearchExact are written out by hand instead of using
+// slices.BinarySearchFunc, which passes every Inode by value to the
+// comparison function and was measurably slower on the write path.
 func (inodes Inodes) Search(key []byte) int {
 	low, high := 0, len(inodes)
 	for low < high {
