@@ -8,6 +8,7 @@
 - [Generate unified version output for both 'bbolt version' and 'bbolt -v'](https://github.com/etcd-io/bbolt/pull/1251)
 - [Add support for `sparc64` arch](https://github.com/etcd-io/bbolt/pull/1299)
 - Fix [Check overflow pages for reachable-freed corruption in `Tx.Check`](https://github.com/etcd-io/bbolt/pull/1377)
+- Fix [persisting incorrect free page IDs when deleting a bucket with multiple nested buckets](https://github.com/etcd-io/bbolt/pull/1381)
 
 ### CMD
 - [Reject compacting a database onto itself](https://github.com/etcd-io/bbolt/pull/1295)
