@@ -346,6 +346,34 @@ func TestTx_CreateBucket_ErrBucketNameRequired(t *testing.T) {
 	}
 }
 
+// Ensure that a bucket name longer than MaxKeySize is rejected.
+func TestTx_CreateBucket_ErrKeyTooLarge(t *testing.T) {
+	db := btesting.MustCreateDB(t)
+	if err := db.Update(func(tx *bolt.Tx) error {
+		name := bytes.Repeat([]byte("n"), bolt.MaxKeySize+1)
+		if _, err := tx.CreateBucket(name); err != berrors.ErrKeyTooLarge {
+			t.Fatalf("unexpected error: %s", err)
+		}
+		if _, err := tx.CreateBucketIfNotExists(name); err != berrors.ErrKeyTooLarge {
+			t.Fatalf("unexpected error: %s", err)
+		}
+
+		if _, err := tx.CreateBucket(bytes.Repeat([]byte("a"), bolt.MaxKeySize)); err != nil {
+			t.Fatal(err)
+		}
+		long := bytes.Repeat([]byte("b"), bolt.MaxKeySize)
+		if _, err := tx.CreateBucketIfNotExists(long); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.CreateBucketIfNotExists(long); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Ensure that a bucket can be deleted.
 func TestTx_DeleteBucket(t *testing.T) {
 	db := btesting.MustCreateDB(t)
