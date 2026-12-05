@@ -565,7 +565,8 @@ func (tx *Tx) write() error {
 	// Ignore file sync if flag is set on DB.
 	if !tx.db.NoSync || common.IgnoreNoSync {
 		// gofail: var beforeSyncDataPages struct{}
-		if err := fdatasync(tx.db); err != nil {
+		if err := tx.db.fdatasync(); err != nil {
+			tx.db.recordSyncErr(err)
 			lg.Errorf("[GOOS: %s, GOARCH: %s] fdatasync failed: %v", runtime.GOOS, runtime.GOARCH, err)
 			return err
 		}
@@ -612,7 +613,8 @@ func (tx *Tx) writeMeta() error {
 	tx.db.metalock.Unlock()
 	if !tx.db.NoSync || common.IgnoreNoSync {
 		// gofail: var beforeSyncMetaPage struct{}
-		if err := fdatasync(tx.db); err != nil {
+		if err := tx.db.fdatasync(); err != nil {
+			tx.db.recordSyncErr(err)
 			lg.Errorf("[GOOS: %s, GOARCH: %s] fdatasync failed: %v", runtime.GOOS, runtime.GOARCH, err)
 			return err
 		}
