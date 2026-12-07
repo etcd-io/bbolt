@@ -1,7 +1,7 @@
 
 <hr>
 
-## v1.5.1(TBD)
+## v1.5.1(2026-12-07)
 
 ### BoltDB
 - [Fix version string not updated for v1.5.0 release](https://github.com/etcd-io/bbolt/pull/1230)

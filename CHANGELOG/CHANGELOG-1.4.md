@@ -1,7 +1,7 @@
 
 <hr>
 
-## v1.4.4(TBD)
+## v1.4.4(2026-12-07)
 
 ### BoltDB
 - Fix [`Bucket.Stats()` panic on branch pages with zero elements](https://github.com/etcd-io/bbolt/pull/1172)

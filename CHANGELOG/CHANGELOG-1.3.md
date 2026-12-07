@@ -2,7 +2,7 @@ Note that we start to track changes starting from v1.3.7.
 
 <hr>
 
-## v1.3.13(TBD)
+## v1.3.13(2026-12-07)
 
 ### BoltDB
 - Fix [`Bucket.Stats()` panic on branch pages with zero elements](https://github.com/etcd-io/bbolt/pull/1173)
