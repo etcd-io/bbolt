@@ -898,6 +898,20 @@ Here are a few things to note when evaluating and using Bolt:
   call `c.Next()` after removing a key, it may skip one key/value pair.
   Refer to https://github.com/etcd-io/bbolt/pull/611 for more detailed info.
 
+* `Tx.Check()` must be called in a read-only transaction. Calling it in a
+  writable transaction is not supported, and the returned channel yields
+  `ErrTxWritable`. `Check` reads pages from the memory-mapped db file, but
+  reads bucket information from memory. In a writable transaction, the
+  changes that haven't been committed yet are not visible in the db file, but
+  the in-memory bucket information may already include them, so the two views
+  can be inconsistent and `Check` may report false positives. Refer to
+  https://github.com/etcd-io/bbolt/pull/1362 for more detailed info.
+
+  Even in a read-only transaction, do not run any writable transaction at the
+  same time as `Check`. `Check` compares the pages that the read-only
+  transaction sees with the live freelist, which a concurrent writable
+  transaction may change, so `Check` may report false positives.
+
 * Bolt db can be corrupted during the initialization phase due to abrupt power failure.
   - Please note: This issue can only be reproduced during the very first initialization phase, when there is
   no existing data in bolt database.
