@@ -168,9 +168,12 @@ func (tx *Tx) recursivelyCheckPage(
 	switch {
 	case p.IsBranchPage():
 		// A branch page without elements doesn't lead to any page below
-		// it, which a valid branch page always does.
+		// it, which a valid branch page always does. A valid branch page
+		// also always has at least 2 elements.
 		if p.Count() == 0 {
 			ch <- fmt.Errorf("page %d: branch page has no elements (stack: %v)", int(pgId), pagesStack)
+		} else if p.Count() < 2 {
+			ch <- fmt.Errorf("page %d: branch page has fewer than 2 elements: %d (stack: %v)", int(pgId), int(p.Count()), pagesStack)
 		}
 
 		// For branch page we navigate ranges of all subpages.
