@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"sync"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	bolt "go.etcd.io/bbolt"
 	"go.etcd.io/bbolt/internal/btesting"
@@ -186,5 +189,64 @@ func validateBatchBench(b *testing.B, db *btesting.DB) {
 	}
 	if err := db.Update(validate); err != nil && err != rollback {
 		b.Error(err)
+	}
+}
+
+// BenchmarkDBCommitNoFreelistSync compares the duration of a commit with and
+// without NoFreelistSync. Without NoFreelistSync, every commit writes the
+// freelist, which takes longer the more free pages there are.
+func BenchmarkDBCommitNoFreelistSync(b *testing.B) {
+	const (
+		numTx     = 10
+		valueSize = 1000
+	)
+
+	for _, numKeys := range []int{2_000, 20_000, 100_000, 200_000, 500_000, 1_000_000} {
+		for _, noFreelistSync := range []bool{false, true} {
+			b.Run(fmt.Sprintf("keys=%d/NoFreelistSync=%t", numKeys, noFreelistSync), func(b *testing.B) {
+				db := btesting.MustCreateDBWithOption(b, &bolt.Options{
+					PageSize:       4096,
+					NoFreelistSync: noFreelistSync,
+				})
+
+				// Populate the database.
+				keysPerTx := numKeys / numTx
+				require.NoError(b, db.Fill([]byte("data"), numTx, keysPerTx,
+					func(tx int, k int) []byte { return u64tob(uint64(tx*keysPerTx + k)) },
+					func(tx int, k int) []byte { return make([]byte, valueSize) },
+				))
+
+				// Remove the first half of the keys, so that their pages are freed.
+				require.NoError(b, db.Update(func(tx *bolt.Tx) error {
+					bk := tx.Bucket([]byte("data"))
+					for i := 0; i < numKeys/2; i++ {
+						if err := bk.Delete(u64tob(uint64(i))); err != nil {
+							return err
+						}
+					}
+					return nil
+				}))
+
+				// The pages freed above are only released by the next
+				// read-write transaction. Run it before the measurement.
+				require.NoError(b, db.Update(func(tx *bolt.Tx) error {
+					_, err := tx.CreateBucket([]byte("bench"))
+					return err
+				}))
+				freePages := db.Stats().FreePageN
+
+				value := make([]byte, 16)
+				b.ReportAllocs()
+				b.ResetTimer()
+				b.ReportMetric(float64(freePages), "free-pages")
+
+				for i := 0; i < b.N; i++ {
+					err := db.Update(func(tx *bolt.Tx) error {
+						return tx.Bucket([]byte("bench")).Put(u64tob(uint64(i)), value)
+					})
+					require.NoError(b, err)
+				}
+			})
+		}
 	}
 }
