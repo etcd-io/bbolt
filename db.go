@@ -549,6 +549,19 @@ func (db *DB) mmap(minsz int) (err error) {
 		return err0
 	}
 
+	// A file truncated below the high-water mark recorded in its newest valid
+	// meta page still has at least two pages, so fileSize() accepts it, and its
+	// meta pages still validate. Any referenced page at or past the end of the
+	// file would fault on first access (SIGBUS on Unix) instead of returning an
+	// error, so reject the file here rather than letting a caller crash later.
+	meta := db.meta()
+	if common.Pgid(fileSize/db.pageSize) < meta.Pgid() {
+		lg.Errorf("file is truncated: file size: %d bytes (%d pages), meta high-water mark: %d pages",
+			fileSize, fileSize/db.pageSize, meta.Pgid())
+		return fmt.Errorf("%w: file size is %d bytes (%d pages), meta high-water mark is %d pages",
+			berrors.ErrFileTruncated, fileSize, fileSize/db.pageSize, meta.Pgid())
+	}
+
 	return nil
 }
 
