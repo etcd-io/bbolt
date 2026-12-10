@@ -51,7 +51,6 @@ func MustOpenDBWithOption(t testing.TB, f string, o *bolt.Options) *DB {
 }
 
 func OpenDBWithOption(t testing.TB, f string, o *bolt.Options) (*DB, error) {
-	t.Logf("Opening bbolt DB at: %s", f)
 	if o == nil {
 		o = bolt.DefaultOptions
 	}
@@ -93,7 +92,6 @@ func (db *DB) Close() error {
 		if *statsFlag {
 			db.PrintStats()
 		}
-		db.t.Logf("Closing bbolt DB at: %s", db.f)
 		err := db.DB.Close()
 		if err != nil {
 			return err
