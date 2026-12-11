@@ -44,9 +44,7 @@ func (db *DB) freepagesLinear() ([]common.Pgid, bool) {
 		workers = 8 // keep I/O queue depth up even on small machines
 	}
 	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for {
 				k := int(next.Add(1) - 1)
 				if k >= nchunks {
@@ -118,7 +116,7 @@ func (db *DB) freepagesLinear() ([]common.Pgid, bool) {
 					}
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 
