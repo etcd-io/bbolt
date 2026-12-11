@@ -1274,7 +1274,18 @@ func (db *DB) IsReadOnly() bool {
 	return db.readOnly
 }
 
+// freepages returns the ids of all pages that aren't reachable from the root
+// bucket. It first tries a sequential scan of the file, see freepagesLinear,
+// and falls back to walking the tree through a read transaction, which also
+// verifies the pages and panics on corruption.
 func (db *DB) freepages() []common.Pgid {
+	if fids, ok := db.freepagesLinear(); ok {
+		return fids
+	}
+	return db.freepagesWalk()
+}
+
+func (db *DB) freepagesWalk() []common.Pgid {
 	tx, err := db.beginTx()
 	defer func() {
 		err = tx.Rollback()
