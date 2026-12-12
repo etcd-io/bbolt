@@ -148,13 +148,24 @@ type DB struct {
 	statlock sync.RWMutex // Protects stats access.
 
 	ops struct {
-		writeAt func(b []byte, off int64) (n int, err error)
+		writeAt   func(b []byte, off int64) (n int, err error)
+		fdatasync func(db *DB) error
+		fileSync  func() error
 	}
+
+	// syncErr records the first fsync/fdatasync failure observed on this DB
+	// handle. Protected by metalock. Once non-nil, further write transactions
+	// are refused so callers cannot compound uncertain on-disk durability.
+	syncErr error
 
 	// Read only mode.
 	// When true, Update() and Begin(true) return ErrDatabaseReadOnly immediately.
 	readOnly bool
 }
+
+// readMetaPagesDirect is a package-level hook for direct meta page reads during
+// Open, defaulting to the OS-specific implementation.
+var readMetaPagesDirect = readMetaPagesDirectOS
 
 // Path returns the path to currently open database file.
 func (db *DB) Path() string {
@@ -258,6 +269,8 @@ func Open(path string, mode os.FileMode, options *Options) (db *DB, err error) {
 
 	// Default values for test hooks
 	db.ops.writeAt = db.file.WriteAt
+	db.ops.fdatasync = fdatasync
+	db.ops.fileSync = db.file.Sync
 
 	if db.pageSize = options.PageSize; db.pageSize == 0 {
 		// Set the default page size to the OS page size.
@@ -298,6 +311,17 @@ func Open(path string, mode os.FileMode, options *Options) (db *DB, err error) {
 		_ = db.close()
 		lg.Errorf("failed to map db file (%s): %v", path, err)
 		return nil, err
+	}
+
+	// Verify mapped meta pages match durable on-disk meta pages when direct I/O
+	// is supported (e.g. Linux O_DIRECT) to detect stale page-cache metas left
+	// behind by an earlier failed fdatasync.
+	if options.OpenFile == nil {
+		if err = db.verifyMetaPagesOnDisk(); err != nil {
+			_ = db.close()
+			lg.Errorf("meta page verification failed (%s): %v", path, err)
+			return nil, err
+		}
 	}
 
 	if db.PreLoadFreelist {
@@ -715,6 +739,8 @@ func (db *DB) close() error {
 
 	// Clear ops.
 	db.ops.writeAt = nil
+	db.ops.fdatasync = nil
+	db.ops.fileSync = nil
 
 	var errs []error
 	// Close the mmap.
@@ -861,6 +887,12 @@ func (db *DB) beginRWTx() (*Tx, error) {
 	if db.data == nil {
 		db.rwlock.Unlock()
 		return nil, berrors.ErrInvalidMapping
+	}
+
+	// Refuse further write transactions after a previous sync failure.
+	if db.syncErr != nil {
+		db.rwlock.Unlock()
+		return nil, fmt.Errorf("%w: %w", berrors.ErrDatabaseSyncFailed, db.syncErr)
 	}
 
 	// Create a transaction associated with the database.
@@ -1104,7 +1136,62 @@ func (db *DB) Sync() (err error) {
 		}()
 	}
 
+	if err = db.fdatasync(); err != nil {
+		db.recordSyncErr(err)
+		return err
+	}
+	return nil
+}
+
+func (db *DB) fdatasync() error {
+	if db.ops.fdatasync != nil {
+		return db.ops.fdatasync(db)
+	}
 	return fdatasync(db)
+}
+
+func (db *DB) syncFile() error {
+	if db.ops.fileSync != nil {
+		return db.ops.fileSync()
+	}
+	return db.file.Sync()
+}
+
+// recordSyncErr latches the first fsync/fdatasync failure on this DB handle so
+// subsequent write transactions are refused.
+func (db *DB) recordSyncErr(err error) {
+	if err == nil {
+		return
+	}
+	db.metalock.Lock()
+	if db.syncErr == nil {
+		db.syncErr = err
+	}
+	db.metalock.Unlock()
+}
+
+// verifyMetaPagesOnDisk reads both meta pages via direct I/O when supported and
+// ensures they match the mapped meta pages from the OS page cache.
+func (db *DB) verifyMetaPagesOnDisk() error {
+	if db.meta0 == nil || db.meta1 == nil {
+		return nil
+	}
+	buf, ok, err := readMetaPagesDirect(db.path, db.pageSize)
+	if err != nil {
+		return fmt.Errorf("direct read of meta pages failed: %w", err)
+	}
+	if !ok || len(buf) < 2*db.pageSize {
+		return nil
+	}
+	diskMeta0 := db.pageInBuffer(buf, 0).Meta()
+	diskMeta1 := db.pageInBuffer(buf, 1).Meta()
+	if *db.meta0 != *diskMeta0 || *db.meta1 != *diskMeta1 {
+		return fmt.Errorf("%w: mapped meta (txid0=%d, txid1=%d) differs from on-disk meta (txid0=%d, txid1=%d)",
+			berrors.ErrMetaPageMismatch,
+			db.meta0.Txid(), db.meta1.Txid(),
+			diskMeta0.Txid(), diskMeta1.Txid())
+	}
+	return nil
 }
 
 // Stats retrieves ongoing performance stats for the database.
@@ -1245,7 +1332,8 @@ func (db *DB) grow(sz int) error {
 				return fmt.Errorf("file resize error: %s", err)
 			}
 		}
-		if err := db.file.Sync(); err != nil {
+		if err := db.syncFile(); err != nil {
+			db.recordSyncErr(err)
 			lg.Errorf("[GOOS: %s, GOARCH: %s] syncing file failed, db.datasz: %d, error: %v", runtime.GOOS, runtime.GOARCH, db.datasz, err)
 			return fmt.Errorf("file sync error: %s", err)
 		}
