@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"unsafe"
 
 	"go.etcd.io/bbolt/internal/common"
 )
@@ -109,7 +110,28 @@ func ReadPageAndHWMSize(path string) (uint64, common.Pgid, error) {
 	if m.Magic() != common.Magic {
 		return 0, 0, fmt.Errorf("the Meta Page has wrong (unexpected) magic")
 	}
-	return uint64(m.PageSize()), common.Pgid(m.Pgid()), nil
+	pageSize := uint64(m.PageSize())
+
+	// Read HWM from the active meta page, which may be meta page 1. Follow
+	// the same rule as DB.meta(): prefer the valid meta page with the higher
+	// txid, otherwise fall back to the other one if it's valid. If neither is
+	// valid, keep using meta page 0, so that the tools can still be used on a
+	// damaged db file.
+	hwm := m.Pgid()
+	buf1 := make([]byte, common.PageHeaderSize+unsafe.Sizeof(common.Meta{}))
+	if _, err := f.ReadAt(buf1, int64(pageSize)); err == nil {
+		metaA, metaB := m, common.LoadPageMeta(buf1)
+		if metaB.Txid() > metaA.Txid() {
+			metaA, metaB = metaB, metaA
+		}
+		if metaA.Validate() == nil {
+			hwm = metaA.Pgid()
+		} else if metaB.Validate() == nil {
+			hwm = metaB.Pgid()
+		}
+	}
+
+	return pageSize, hwm, nil
 }
 
 // GetRootPage returns the root-page (according to the most recent transaction).
