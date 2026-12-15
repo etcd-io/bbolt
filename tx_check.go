@@ -164,11 +164,6 @@ func (tx *Tx) recursivelyCheckPage(
 	pagesStack = append(pagesStack, pgId)
 	verifyPageReachable(p, tx.meta.Pgid(), pagesStack, reachable, freed, ch)
 
-	// The children of a branch page are visited next. Reading them one by
-	// one as they are accessed is slow on storage with a high latency, so
-	// have the kernel start reading all of them already.
-	tx.db.prefetchChildren(p, tx.meta.Pgid())
-
 	keyToString := kvStringer.KeyToString
 	switch {
 	case p.IsBranchPage():
@@ -177,6 +172,11 @@ func (tx *Tx) recursivelyCheckPage(
 		if p.Count() == 0 {
 			ch <- fmt.Errorf("page %d: branch page has no elements (stack: %v)", int(pgId), pagesStack)
 		}
+
+		// The children are visited next. Reading them one by one as
+		// they are accessed is slow on storage with a high latency, so
+		// have the kernel start reading all of them already.
+		tx.db.prefetchFromPage(p, tx.meta.Pgid())
 
 		// For branch page we navigate ranges of all subpages.
 		runningMin := minKeyClosed
@@ -194,6 +194,7 @@ func (tx *Tx) recursivelyCheckPage(
 		return maxKeyInSubtree
 	case p.IsLeafPage():
 		runningMin := minKeyClosed
+		prefetched := false
 		for i := range p.LeafPageElements() {
 			elem := p.LeafPageElement(uint16(i))
 			verifyKeyOrder(pgId, "leaf", i, elem.Key(), runningMin, maxKeyOpen, ch, keyToString, pagesStack)
@@ -201,6 +202,14 @@ func (tx *Tx) recursivelyCheckPage(
 
 			// Check the bucket nested under this key.
 			if elem.IsBucketEntry() {
+				// Have the kernel start reading the buckets nested in
+				// this page too, before the first of them is visited.
+				// Most leaf pages don't hold any bucket, so they are
+				// only looked for once one is found.
+				if !prefetched {
+					tx.db.prefetchFromPage(p, tx.meta.Pgid())
+					prefetched = true
+				}
 				tx.recursivelyCheckBucket(openBucket(tx, elem.Value()), reachable, freed, kvStringer, ch)
 			}
 		}
