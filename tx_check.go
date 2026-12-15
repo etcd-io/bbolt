@@ -161,6 +161,9 @@ func (tx *Tx) recursivelyCheckPage(
 	kvStringer KVStringer, ch chan error) (maxKeyInSubtree []byte) {
 
 	p := tx.page(pgId)
+	if p.IsCompressed() {
+		p = tx.decompressedPage(p)
+	}
 	pagesStack = append(pagesStack, pgId)
 	verifyPageReachable(p, tx.meta.Pgid(), pagesStack, reachable, freed, ch)
 
