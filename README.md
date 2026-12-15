@@ -40,6 +40,11 @@ bbolt uses [semantic versioning](http://semver.org).
 The API should not change between patch and minor releases.
 New minor versions may add additional features to the API.
 
+## Security
+
+To report a vulnerability, and for what the project considers in scope and
+what a report must include, please read [SECURITY.md](SECURITY.md).
+
 ## Table of Contents
 
   - [Getting Started](#getting-started)
