@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"sync"
@@ -316,54 +317,128 @@ func BenchmarkDBCommitNoFreelistSync(b *testing.B) {
 // Only compare results from the same machine. The warm result depends on
 // the memory available for the cache too.
 func BenchmarkDBOpenNoFreelistSync(b *testing.B) {
+	for _, numKeys := range noFreelistSyncBenchmarkKeyCounts {
+		for _, noFreelistSync := range []bool{false, true} {
+			b.Run(fmt.Sprintf("keys=%d/NoFreelistSync=%t", numKeys, noFreelistSync), func(b *testing.B) {
+				db, options := createDBWithFreePages(b, numKeys, noFreelistSync)
+				benchmarkDBOpen(b, db, options)
+			})
+		}
+	}
+}
+
+// BenchmarkDBOpenNoFreelistSyncNestedBuckets measures the duration of opening
+// a database with NoFreelistSync whose data is spread over many small nested
+// buckets, rather than held by a single bucket as it is for
+// BenchmarkDBOpenNoFreelistSync. Rebuilding the freelist reads the root page
+// of every one of them. See BenchmarkDBOpenNoFreelistSync for how it runs.
+func BenchmarkDBOpenNoFreelistSyncNestedBuckets(b *testing.B) {
+	for _, numBuckets := range []int{2_000, 20_000, 100_000, 300_000} {
+		b.Run(fmt.Sprintf("buckets=%d", numBuckets), func(b *testing.B) {
+			db, options := createDBWithNestedBuckets(b, numBuckets)
+			benchmarkDBOpen(b, db, options)
+		})
+	}
+}
+
+// createDBWithNestedBuckets creates a database with NoFreelistSync, in a
+// directory from benchmarkDir, with numBuckets buckets nested in a single
+// bucket. Each of them is too large to be inline, so it has a root page of
+// its own. It returns the database, which is open, and the options it was
+// opened with.
+func createDBWithNestedBuckets(b *testing.B, numBuckets int) (*btesting.DB, *bolt.Options) {
+	b.Helper()
+
+	const (
+		bucketsPerTx = 2000
+		numValues    = 2
+		valueSize    = 700
+	)
+
+	options := &bolt.Options{
+		PageSize:       4096,
+		NoFreelistSync: true,
+	}
+	db := btesting.MustOpenDBWithOption(b, filepath.Join(benchmarkDir(b), "db"), options)
+
+	// Create the buckets in a random order, as they are when they are
+	// added over time, so that their root pages aren't next to each
+	// other in the order of their keys.
+	order := rand.New(rand.NewSource(1)).Perm(numBuckets)
+	value := make([]byte, valueSize)
+	for len(order) > 0 {
+		n := min(bucketsPerTx, len(order))
+		require.NoError(b, db.Update(func(tx *bolt.Tx) error {
+			parent, err := tx.CreateBucketIfNotExists([]byte("data"))
+			if err != nil {
+				return err
+			}
+			for _, i := range order[:n] {
+				nested, err := parent.CreateBucket(u64tob(uint64(i)))
+				if err != nil {
+					return err
+				}
+				for v := 0; v < numValues; v++ {
+					if err := nested.Put(u64tob(uint64(v)), value); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}))
+		order = order[n:]
+	}
+
+	return db, options
+}
+
+// benchmarkDBOpen closes the given database and measures the duration of
+// opening it with the given options, with the database in the OS page cache
+// and, where that is supported, with it evicted from the cache.
+func benchmarkDBOpen(b *testing.B, db *btesting.DB, options *bolt.Options) {
+	b.Helper()
+
 	caches := []string{"warm"}
 	if pageCacheEvictionSupported {
 		caches = append(caches, "cold")
 	}
 
-	for _, numKeys := range noFreelistSyncBenchmarkKeyCounts {
-		for _, noFreelistSync := range []bool{false, true} {
-			b.Run(fmt.Sprintf("keys=%d/NoFreelistSync=%t", numKeys, noFreelistSync), func(b *testing.B) {
-				db, options := createDBWithFreePages(b, numKeys, noFreelistSync)
-				freePages := db.Stats().FreePageN
-				path := db.Path()
-				db.MustClose()
-				info, err := os.Stat(path)
+	freePages := db.Stats().FreePageN
+	path := db.Path()
+	db.MustClose()
+	info, err := os.Stat(path)
+	require.NoError(b, err)
+
+	for _, cache := range caches {
+		b.Run("cache="+cache, func(b *testing.B) {
+			cold := cache == "cold"
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			// ResetTimer clears the metrics reported before it.
+			b.ReportMetric(float64(freePages), "free-pages")
+			b.ReportMetric(float64(info.Size())/(1<<20), "db-MiB")
+
+			for i := 0; i < b.N; i++ {
+				if cold {
+					b.StopTimer()
+					resident, err := evictFromPageCache(path)
+					require.NoError(b, err)
+					if resident != 0 {
+						b.Skipf("%d pages of %s are still in the page cache after evicting it, is it on a memory backed file system? Set %s to a directory on a disk", resident, path, benchmarkDirEnv)
+					}
+					b.StartTimer()
+				}
+
+				// Open it with the same options it was created with, and
+				// leave closing it out of the measurement.
+				opened, err := bolt.Open(path, 0600, options)
 				require.NoError(b, err)
 
-				for _, cache := range caches {
-					b.Run("cache="+cache, func(b *testing.B) {
-						cold := cache == "cold"
-
-						b.ReportAllocs()
-						b.ResetTimer()
-						// ResetTimer clears the metrics reported before it.
-						b.ReportMetric(float64(freePages), "free-pages")
-						b.ReportMetric(float64(info.Size())/(1<<20), "db-MiB")
-
-						for i := 0; i < b.N; i++ {
-							if cold {
-								b.StopTimer()
-								resident, err := evictFromPageCache(path)
-								require.NoError(b, err)
-								if resident != 0 {
-									b.Skipf("%d pages of %s are still in the page cache after evicting it, is it on a memory backed file system? Set %s to a directory on a disk", resident, path, benchmarkDirEnv)
-								}
-								b.StartTimer()
-							}
-
-							// Open it with the same options it was created with, and
-							// leave closing it out of the measurement.
-							opened, err := bolt.Open(path, 0600, options)
-							require.NoError(b, err)
-
-							b.StopTimer()
-							require.NoError(b, opened.Close())
-							b.StartTimer()
-						}
-					})
-				}
-			})
-		}
+				b.StopTimer()
+				require.NoError(b, opened.Close())
+				b.StartTimer()
+			}
+		})
 	}
 }
