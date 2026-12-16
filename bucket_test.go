@@ -2170,3 +2170,36 @@ func ExampleBucket_ForEach() {
 	// A dog is fun.
 	// A liger is awesome.
 }
+
+func TestBucket_CreateBucket_NameLength(t *testing.T) {
+	tests := []struct {
+		name    string
+		keySize int
+		wantErr error
+	}{
+		{name: "less than MaxKeySize", keySize: bolt.MaxKeySize - 1},
+		{name: "equal to MaxKeySize", keySize: bolt.MaxKeySize},
+		{name: "greater than MaxKeySize", keySize: bolt.MaxKeySize + 1, wantErr: berrors.ErrKeyTooLarge},
+	}
+
+	for _, tt := range tests {
+		for _, method := range []string{"CreateBucket", "CreateBucketIfNotExists"} {
+			t.Run(tt.name+"/"+method, func(t *testing.T) {
+				db := btesting.MustCreateDB(t)
+
+				err := db.Update(func(tx *bolt.Tx) error {
+					key := bytes.Repeat([]byte("n"), tt.keySize)
+					var createBucketErr error
+					if method == "CreateBucket" {
+						_, createBucketErr = tx.CreateBucket(key)
+					} else {
+						_, createBucketErr = tx.CreateBucketIfNotExists(key)
+					}
+					require.ErrorIs(t, createBucketErr, tt.wantErr)
+					return nil
+				})
+				require.NoError(t, err)
+			})
+		}
+	}
+}

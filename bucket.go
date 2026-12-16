@@ -191,6 +191,8 @@ func (b *Bucket) CreateBucket(key []byte) (rb *Bucket, err error) {
 		return nil, errors.ErrTxNotWritable
 	} else if len(key) == 0 {
 		return nil, errors.ErrBucketNameRequired
+	} else if len(key) > MaxKeySize {
+		return nil, errors.ErrKeyTooLarge
 	}
 
 	// Insert into node.
@@ -249,6 +251,8 @@ func (b *Bucket) CreateBucketIfNotExists(key []byte) (rb *Bucket, err error) {
 		return nil, errors.ErrTxNotWritable
 	} else if len(key) == 0 {
 		return nil, errors.ErrBucketNameRequired
+	} else if len(key) > MaxKeySize {
+		return nil, errors.ErrKeyTooLarge
 	}
 
 	// Insert into node.
