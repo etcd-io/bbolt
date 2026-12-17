@@ -32,7 +32,7 @@ func flock(db *DB, exclusive bool, timeout time.Duration) error {
 		err := syscall.FcntlFlock(fd, syscall.F_SETLK, &lock)
 		if err == nil {
 			return nil
-		} else if err != syscall.EAGAIN {
+		} else if err != syscall.EAGAIN && err != syscall.EACCES { // AIX returns EACCES for a held lock
 			return err
 		}
 
