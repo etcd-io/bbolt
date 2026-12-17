@@ -3,6 +3,7 @@ package bbolt_test
 import (
 	"fmt"
 	"math/rand"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -19,6 +20,8 @@ import (
 )
 
 func TestTx_Check_CorruptPage(t *testing.T) {
+	skipIfLockIsExclusive(t)
+
 	bucketName := []byte("data")
 
 	t.Log("Creating db file.")
@@ -126,6 +129,8 @@ func TestTx_Check_WithNestBucket(t *testing.T) {
 }
 
 func TestTx_Check_Panic(t *testing.T) {
+	skipIfLockIsExclusive(t)
+
 	bucketName := []byte("data")
 	t.Log("Creating db file.")
 	db := btesting.MustCreateDBWithOption(t, &bbolt.Options{PageSize: 4096})
@@ -451,6 +456,8 @@ func TestTx_Check_ReachableFreedOverflowPage(t *testing.T) {
 // TestTx_Check_EmptyBranchPage ensures that Check reports a branch page that
 // has no elements, which leaves the pages below it unreachable.
 func TestTx_Check_EmptyBranchPage(t *testing.T) {
+	skipIfLockIsExclusive(t)
+
 	testCases := []struct {
 		name             string
 		withNestedBucket bool
@@ -585,4 +592,12 @@ func mustGetBucketRootPage(t testing.TB, db *bbolt.DB, bucketName []byte) common
 	})
 
 	return rootPageId
+}
+
+// skipIfLockIsExclusive skips a test that changes the data file from outside
+// while the database is open. On Plan 9, nothing else can open the file then.
+func skipIfLockIsExclusive(t *testing.T) {
+	if runtime.GOOS == "plan9" {
+		t.Skip("the data file can only be open once on Plan 9")
+	}
 }
