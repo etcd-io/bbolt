@@ -160,6 +160,8 @@ func (b *Bucket) CreateBucket(key []byte) (*Bucket, error) {
 		return nil, ErrTxNotWritable
 	} else if len(key) == 0 {
 		return nil, ErrBucketNameRequired
+	} else if len(key) > MaxKeySize {
+		return nil, ErrKeyTooLarge
 	}
 
 	// Insert into node.
