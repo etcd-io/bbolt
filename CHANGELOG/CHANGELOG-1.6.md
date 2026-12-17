@@ -15,5 +15,6 @@
   same time.
 - [Refactor `Check` to ensure it traverses all pages in a single pass](https://github.com/etcd-io/bbolt/pull/1354)
 - [Prefetch child pages when checking buckets, which speeds up the freelist reconstruction on open](https://github.com/etcd-io/bbolt/pull/1355)
+- [Add option `NoMadviseRandom` to skip `madvise(MADV_RANDOM)` on the data mmap](https://github.com/etcd-io/bbolt/pull/1356)
 
 <hr>
