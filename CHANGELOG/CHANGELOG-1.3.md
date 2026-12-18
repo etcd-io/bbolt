@@ -2,6 +2,13 @@ Note that we start to track changes starting from v1.3.7.
 
 <hr>
 
+## v1.3.14 (TBD)
+
+### BoltDB
+- Fix [reject bucket names longer than `MaxKeySize`](https://github.com/etcd-io/bbolt/pull/1413)
+
+<hr>
+
 ## v1.3.13(2026-12-07)
 
 ### BoltDB
