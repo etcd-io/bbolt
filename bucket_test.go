@@ -1276,7 +1276,7 @@ func TestBucket_Stats(t *testing.T) {
 			KeyN:            501,
 			Depth:           2,
 			BranchAlloc:     4096,
-			BranchInuse:     149,
+			BranchInuse:     162,
 			LeafAlloc:       69632,
 			LeafInuse: 0 +
 				7*16 + // leaf page header (x LeafPageN)
@@ -1294,7 +1294,7 @@ func TestBucket_Stats(t *testing.T) {
 			KeyN:            501,
 			Depth:           2,
 			BranchAlloc:     16384,
-			BranchInuse:     73,
+			BranchInuse:     86,
 			LeafAlloc:       212992,
 			LeafInuse: 0 +
 				3*16 + // leaf page header (x LeafPageN)
@@ -1312,7 +1312,7 @@ func TestBucket_Stats(t *testing.T) {
 			KeyN:            501,
 			Depth:           2,
 			BranchAlloc:     65536,
-			BranchInuse:     54,
+			BranchInuse:     67,
 			LeafAlloc:       786432,
 			LeafInuse: 0 +
 				2*16 + // leaf page header (x LeafPageN)

@@ -9,8 +9,6 @@ import (
 
 const PageHeaderSize = unsafe.Sizeof(Page{})
 
-const MinKeysPerPage = 2
-
 const BranchPageElementSize = unsafe.Sizeof(branchPageElement{})
 const LeafPageElementSize = unsafe.Sizeof(leafPageElement{})
 const pgidSize = unsafe.Sizeof(Pgid(0))

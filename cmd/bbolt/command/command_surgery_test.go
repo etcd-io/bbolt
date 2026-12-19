@@ -386,77 +386,15 @@ func TestSurgery_ClearPageElements_With_Overflow(t *testing.T) {
 		valueSizes       []int
 		expectedOverflow int
 	}{
-		// big element
-		{
-			name:             "remove a big element at the end",
-			valueSizes:       []int{500, 500, 500, 2600},
-			from:             3,
-			to:               4,
-			expectedOverflow: 0,
-		},
-		{
-			name:             "remove a big element at the begin",
-			valueSizes:       []int{2600, 500, 500, 500},
-			from:             0,
-			to:               1,
-			expectedOverflow: 0,
-		},
-		{
-			name:             "remove a big element in the middle",
-			valueSizes:       []int{500, 2600, 500, 500},
-			from:             1,
-			to:               2,
-			expectedOverflow: 0,
-		},
-		// small element
-		{
-			name:             "remove a small element at the end",
-			valueSizes:       []int{500, 500, 3100, 100},
-			from:             3,
-			to:               4,
-			expectedOverflow: 1,
-		},
-		{
-			name:             "remove a small element at the begin",
-			valueSizes:       []int{100, 500, 3100, 500},
-			from:             0,
-			to:               1,
-			expectedOverflow: 1,
-		},
-		{
-			name:             "remove a small element in the middle",
-			valueSizes:       []int{500, 100, 3100, 500},
-			from:             1,
-			to:               2,
-			expectedOverflow: 1,
-		},
-		{
-			name:             "remove a small element at the end of page with big overflow",
-			valueSizes:       []int{500, 500, 4096 * 5, 100},
-			from:             3,
-			to:               4,
-			expectedOverflow: 5,
-		},
-		{
-			name:             "remove a small element at the begin of page with big overflow",
-			valueSizes:       []int{100, 500, 4096 * 6, 500},
-			from:             0,
-			to:               1,
-			expectedOverflow: 6,
-		},
-		{
-			name:             "remove a small element in the middle of page with big overflow",
-			valueSizes:       []int{500, 100, 4096 * 4, 500},
-			from:             1,
-			to:               2,
-			expectedOverflow: 4,
-		},
-		// huge element
+		// A page containing overflow pages only holds a single (huge) element,
+		// because a node is split until each page either fits into a single
+		// page or holds a single element. All the other elements are stored
+		// in other pages. So the element to clear is always at index 0.
 		{
 			name:             "remove a huge element at the end",
 			valueSizes:       []int{500, 500, 500, 4096 * 5},
-			from:             3,
-			to:               4,
+			from:             0,
+			to:               1,
 			expectedOverflow: 0,
 		},
 		{
@@ -469,8 +407,8 @@ func TestSurgery_ClearPageElements_With_Overflow(t *testing.T) {
 		{
 			name:             "remove a huge element in the middle",
 			valueSizes:       []int{500, 4096 * 5, 500, 500},
-			from:             1,
-			to:               2,
+			from:             0,
+			to:               1,
 			expectedOverflow: 0,
 		},
 	}

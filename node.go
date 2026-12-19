@@ -229,7 +229,7 @@ func (n *node) split(pageSize uintptr) []*node {
 func (n *node) splitTwo(pageSize uintptr) (*node, *node) {
 	// Ignore the split if the page doesn't have at least enough nodes for
 	// two pages or if the nodes can fit in a single page.
-	if len(n.inodes) <= (common.MinKeysPerPage*2) || n.sizeLessThan(pageSize) {
+	if len(n.inodes) < n.minKeys()*2 || n.sizeLessThan(pageSize) {
 		return n, nil
 	}
 
@@ -267,24 +267,30 @@ func (n *node) splitTwo(pageSize uintptr) (*node, *node) {
 
 // splitIndex finds the position where a page will fill a given threshold.
 // It returns the index as well as the size of the first page.
+// The first page always gets at least minKeys() inodes, and so does the
+// remainder (the second page).
 // This is only be called from split().
 func (n *node) splitIndex(threshold int) (index, sz uintptr) {
 	sz = common.PageHeaderSize
+	minKeys := uintptr(n.minKeys())
 
-	// Loop until we only have the minimum number of keys required for the second page.
-	for i := 0; i < len(n.inodes)-common.MinKeysPerPage; i++ {
-		index = uintptr(i)
-		inode := n.inodes[i]
+	// Stop before we would leave fewer than the minimum number of keys for
+	// the second page.
+	maxIndex := uintptr(len(n.inodes)) - minKeys
+
+	for index < maxIndex {
+		inode := n.inodes[index]
 		elsize := n.pageElementSize() + uintptr(len(inode.Key())) + uintptr(len(inode.Value()))
 
-		// If we have at least the minimum number of keys and adding another
+		// If we already have the minimum number of keys and adding another
 		// node would put us over the threshold then exit and return.
-		if index >= common.MinKeysPerPage && sz+elsize > uintptr(threshold) {
+		if index >= minKeys && sz+elsize > uintptr(threshold) {
 			break
 		}
 
 		// Add the element size to the total size.
 		sz += elsize
+		index++
 	}
 
 	return

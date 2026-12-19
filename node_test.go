@@ -1,6 +1,7 @@
 package bbolt
 
 import (
+	"fmt"
 	"testing"
 	"unsafe"
 
@@ -130,6 +131,106 @@ func TestNode_split(t *testing.T) {
 	}
 	if len(parent.children[1].inodes) != 3 {
 		t.Fatalf("exp=3; got=%d", len(parent.children[1].inodes))
+	}
+}
+
+func newTestNode(isLeaf bool, valueSizes ...int) *node {
+	m := &common.Meta{}
+	m.SetPgid(1)
+	n := &node{isLeaf: isLeaf, inodes: make(common.Inodes, 0), bucket: &Bucket{tx: &Tx{db: &DB{}, meta: m}}}
+	for i, vs := range valueSizes {
+		key := []byte(fmt.Sprintf("%08d", i+1))
+		n.put(key, key, make([]byte, vs), 0, 0)
+	}
+	return n
+}
+
+// Ensure that splitIndex leaves at least minKeys() inodes on both sides,
+// for both leaf and branch nodes and any threshold.
+func TestNode_splitIndex_MinKeys(t *testing.T) {
+	for _, isLeaf := range []bool{true, false} {
+		for count := 2; count <= 10; count++ {
+			for _, threshold := range []int{1, 50, 100, 1 << 20} {
+				sizes := make([]int, count)
+				n := newTestNode(isLeaf, sizes...)
+				if count < n.minKeys()*2 {
+					continue
+				}
+				index, _ := n.splitIndex(threshold)
+				if int(index) < n.minKeys() || count-int(index) < n.minKeys() {
+					t.Fatalf("leaf=%v count=%d threshold=%d: split %d + %d violates minKeys=%d",
+						isLeaf, count, threshold, index, count-int(index), n.minKeys())
+				}
+			}
+		}
+	}
+}
+
+// Ensure that a branch node with exactly 4 keys that doesn't fit in a page is
+// split into 2 + 2.
+func TestNode_split_Branch_FourKeys(t *testing.T) {
+	n := newTestNode(false, 16, 16, 16, 16)
+	n.split(100)
+
+	children := n.parent.children
+	if len(children) != 2 || len(children[0].inodes) != 2 || len(children[1].inodes) != 2 {
+		t.Fatalf("exp=2+2; got %d pages", len(children))
+	}
+}
+
+// Ensure that a branch node with fewer than 4 keys is never split.
+func TestNode_split_Branch_ThreeKeys(t *testing.T) {
+	n := newTestNode(false, 4096, 4096, 4096)
+	n.split(100)
+	if n.parent != nil {
+		t.Fatalf("expected nil parent")
+	}
+}
+
+// Ensure that a leaf node with a small and a huge element is split in two
+// pages, instead of keeping both in a single overflow page.
+func TestNode_split_Leaf_TwoKeys(t *testing.T) {
+	n := newTestNode(true, 8, 10000)
+	n.split(4096)
+
+	children := n.parent.children
+	if len(children) != 2 || len(children[0].inodes) != 1 || len(children[1].inodes) != 1 {
+		t.Fatalf("exp=1+1; got %d pages", len(children))
+	}
+}
+
+// Ensure that a single leaf element is never split.
+func TestNode_split_Leaf_OneKey(t *testing.T) {
+	n := newTestNode(true, 10000)
+	n.split(4096)
+	if n.parent != nil {
+		t.Fatalf("expected nil parent")
+	}
+}
+
+// Ensure that after repeated splits every page respects minKeys() and no
+// inode is lost or reordered.
+func TestNode_split_RepeatedSplit_MinKeys(t *testing.T) {
+	for _, isLeaf := range []bool{true, false} {
+		for count := 1; count <= 50; count++ {
+			sizes := make([]int, count)
+			for i := range sizes {
+				sizes[i] = (i * 37) % 300
+			}
+			n := newTestNode(isLeaf, sizes...)
+			nodes := n.split(512)
+
+			total := 0
+			for _, nd := range nodes {
+				total += len(nd.inodes)
+				if len(nodes) > 1 && len(nd.inodes) < n.minKeys() {
+					t.Fatalf("leaf=%v count=%d: page with %d keys < minKeys=%d", isLeaf, count, len(nd.inodes), n.minKeys())
+				}
+			}
+			if total != count {
+				t.Fatalf("leaf=%v count=%d: lost inodes, total=%d", isLeaf, count, total)
+			}
+		}
 	}
 }
 

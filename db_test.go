@@ -1569,7 +1569,7 @@ func TestDB_MaxSizeNotExceeded(t *testing.T) {
 			db := createFilledDB(t,
 				&testCase.options,
 				4*1024*1024, // adjust allocation jumps to 4 MiB
-				2000,
+				1000,        // each ~1KB entry occupies a leaf page of its own (4KB), so ~4 MiB in total
 			)
 
 			path := db.Path()
@@ -1662,8 +1662,8 @@ func TestDB_MaxSizeExceededDoesNotGrow(t *testing.T) {
 	}
 
 	// Build a filled database to use as the base for all sub-tests.
-	// 4 MiB allocation jumps, 2000 × 1 KB entries → file lands at ~4 MiB.
-	base := createFilledDB(t, nil, 4*1024*1024, 2000)
+	// 4 MiB allocation jumps, 1000 × 1 KB entries (one per 4 KB leaf page) → file lands at ~4 MiB.
+	base := createFilledDB(t, nil, 4*1024*1024, 1000)
 	basePath := base.Path()
 	require.NoError(t, base.Close())
 
@@ -1751,7 +1751,8 @@ func TestDB_WindowsMMapReadsAndWritesWithMaxSize(t *testing.T) {
 		t.SkipNow()
 	}
 
-	base := createFilledDB(t, nil, 4*1024*1024, 2000)
+	// 4 MiB allocation jumps, 1000 × 1 KB entries (one per 4 KB leaf page) → file lands at ~4 MiB.
+	base := createFilledDB(t, nil, 4*1024*1024, 1000)
 	basePath := base.Path()
 	require.NoError(t, base.Close())
 	baseSize := fileSize(basePath)
