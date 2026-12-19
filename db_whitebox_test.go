@@ -4,6 +4,7 @@ import (
 	"math"
 	"path/filepath"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -215,13 +216,6 @@ func TestForEachOverflowRead(t *testing.T) {
 	type pageRange struct{ first, last common.Pgid }
 
 	bucket := make([]byte, common.BucketHeaderSize)
-	inode := func(flags uint32, key, value []byte) common.Inode {
-		var in common.Inode
-		in.SetFlags(flags)
-		in.SetKey(key)
-		in.SetValue(value)
-		return in
-	}
 
 	testCases := []struct {
 		name     string
@@ -236,8 +230,8 @@ func TestForEachOverflowRead(t *testing.T) {
 			name:  "leaf page without overflow",
 			flags: common.LeafPageFlag,
 			inodes: common.Inodes{
-				inode(0, []byte("a"), make([]byte, 100)),
-				inode(0, []byte("b"), make([]byte, 100)),
+				common.NewINode(0, 0, []byte("a"), make([]byte, 100)),
+				common.NewINode(0, 0, []byte("b"), make([]byte, 100)),
 			},
 		},
 		{
@@ -248,9 +242,9 @@ func TestForEachOverflowRead(t *testing.T) {
 			flags:    common.LeafPageFlag,
 			overflow: 4,
 			inodes: common.Inodes{
-				inode(0, []byte("a"), make([]byte, 6000)),
-				inode(0, []byte("b"), make([]byte, 5000)),
-				inode(0, []byte("c"), make([]byte, 9000)),
+				common.NewINode(0, 0, []byte("a"), make([]byte, 6000)),
+				common.NewINode(0, 0, []byte("b"), make([]byte, 5000)),
+				common.NewINode(0, 0, []byte("c"), make([]byte, 9000)),
 			},
 			expected: []pageRange{{11, 11}, {12, 12}},
 		},
@@ -261,9 +255,9 @@ func TestForEachOverflowRead(t *testing.T) {
 			flags:    common.LeafPageFlag,
 			overflow: 3,
 			inodes: common.Inodes{
-				inode(0, []byte("a"), make([]byte, 6000)),
-				inode(0, []byte("b"), make([]byte, 9000)),
-				inode(0, []byte("c"), make([]byte, 100)),
+				common.NewINode(0, 0, []byte("a"), make([]byte, 6000)),
+				common.NewINode(0, 0, []byte("b"), make([]byte, 9000)),
+				common.NewINode(0, 0, []byte("c"), make([]byte, 100)),
 			},
 			expected: []pageRange{{11, 11}, {13, 13}},
 		},
@@ -274,9 +268,9 @@ func TestForEachOverflowRead(t *testing.T) {
 			flags:    common.LeafPageFlag,
 			overflow: 1,
 			inodes: common.Inodes{
-				inode(0, []byte("a"), make([]byte, 6000)),
-				inode(0, []byte("b"), make([]byte, 100)),
-				inode(common.BucketLeafFlag, []byte("c"), bucket),
+				common.NewINode(0, 0, []byte("a"), make([]byte, 6000)),
+				common.NewINode(0, 0, []byte("b"), make([]byte, 100)),
+				common.NewINode(common.BucketLeafFlag, 0, []byte("c"), bucket),
 			},
 			expected: []pageRange{{11, 11}},
 		},
@@ -288,8 +282,8 @@ func TestForEachOverflowRead(t *testing.T) {
 			overflow: 1,
 			count:    math.MaxUint16,
 			inodes: common.Inodes{
-				inode(0, []byte("a"), make([]byte, 6000)),
-				inode(0, []byte("b"), make([]byte, 100)),
+				common.NewINode(0, 0, []byte("a"), make([]byte, 6000)),
+				common.NewINode(0, 0, []byte("b"), make([]byte, 100)),
 			},
 		},
 		{
@@ -300,8 +294,8 @@ func TestForEachOverflowRead(t *testing.T) {
 			overflow: 3,
 			ksize:    0xFFFFF000,
 			inodes: common.Inodes{
-				inode(0, []byte("a"), make([]byte, 6000)),
-				inode(0, []byte("b"), make([]byte, 100)),
+				common.NewINode(0, 0, []byte("a"), make([]byte, 6000)),
+				common.NewINode(0, 0, []byte("b"), make([]byte, 100)),
 			},
 			expected: []pageRange{{11, 13}},
 		},
@@ -310,8 +304,8 @@ func TestForEachOverflowRead(t *testing.T) {
 			flags:    common.BranchPageFlag,
 			overflow: 2,
 			inodes: common.Inodes{
-				inode(0, make([]byte, 5000), nil),
-				inode(0, make([]byte, 5000), nil),
+				common.NewINode(0, 0, make([]byte, 5000), nil),
+				common.NewINode(0, 0, make([]byte, 5000), nil),
 			},
 			expected: []pageRange{{11, 12}},
 		},
@@ -341,4 +335,94 @@ func TestForEachOverflowRead(t *testing.T) {
 			require.Equal(t, tc.expected, got)
 		})
 	}
+}
+
+func TestPagesBelow(t *testing.T) {
+	const pageSize = 4096
+
+	bucketValue := func(root common.Pgid, inlinePage []byte) []byte {
+		value := make([]byte, common.BucketHeaderSize+len(inlinePage))
+		*(*common.InBucket)(unsafe.Pointer(&value[0])) = common.NewInBucket(root, 0)
+		copy(value[common.BucketHeaderSize:], inlinePage)
+		return value
+	}
+
+	// The value of the fourth element is as large as a page, so the
+	// bucket of the last element is on the overflow page.
+	inodes := common.Inodes{
+		common.NewINode(0, 0, []byte("a"), make([]byte, 100)),
+		common.NewINode(common.BucketLeafFlag, 0, []byte("b"), bucketValue(42, nil)),
+		common.NewINode(common.BucketLeafFlag, 0, []byte("c"), bucketValue(0, make([]byte, common.PageHeaderSize))),
+		common.NewINode(0, 0, []byte("d"), make([]byte, pageSize)),
+		common.NewINode(common.BucketLeafFlag, 0, []byte("e"), bucketValue(77, nil)),
+	}
+
+	buf := make([]byte, 2*pageSize)
+	p := common.LoadPage(buf)
+	p.SetId(10)
+	p.SetFlags(common.LeafPageFlag)
+	p.SetCount(uint16(len(inodes)))
+	p.SetOverflow(1)
+	common.WriteInodeToPage(inodes, p)
+
+	roots := func(size uint64) []common.Pgid {
+		got := make([]common.Pgid, len(inodes))
+		for i := range inodes {
+			got[i] = bucketRoot(p, uint16(i), size)
+		}
+		return got
+	}
+
+	t.Run("bucket roots", func(t *testing.T) {
+		require.Equal(t, []common.Pgid{0, 42, 0, 0, 77}, roots(2*pageSize))
+	})
+	t.Run("bucket beyond the page", func(t *testing.T) {
+		// The bucket of the last element is on the overflow page.
+		require.Equal(t, []common.Pgid{0, 42, 0, 0, 0}, roots(pageSize))
+	})
+	t.Run("leaf page", func(t *testing.T) {
+		require.Equal(t, []common.Pgid{42, 77}, pagesBelow(p, 2*pageSize, nil))
+	})
+	t.Run("leaf page with a corrupt count", func(t *testing.T) {
+		// The elements of a page with that count would take up more
+		// than its two pages.
+		p.SetCount(math.MaxUint16)
+		defer p.SetCount(uint16(len(inodes)))
+		require.Nil(t, pagesBelow(p, 2*pageSize, nil))
+	})
+	t.Run("leaf page without buckets", func(t *testing.T) {
+		buf := make([]byte, pageSize)
+		p := common.LoadPage(buf)
+		p.SetFlags(common.LeafPageFlag)
+		p.SetCount(2)
+		common.WriteInodeToPage(common.Inodes{
+			common.NewINode(0, 0, []byte("a"), make([]byte, 100)),
+			common.NewINode(0, 0, []byte("b"), make([]byte, 100)),
+		}, p)
+		require.Nil(t, pagesBelow(p, pageSize, nil))
+	})
+	t.Run("branch page", func(t *testing.T) {
+		children := []common.Pgid{5, 6, 9}
+		branch := make(common.Inodes, len(children))
+		for i, id := range children {
+			branch[i] = common.NewINode(0, id, []byte{byte('a' + i)}, nil)
+		}
+
+		buf := make([]byte, pageSize)
+		p := common.LoadPage(buf)
+		p.SetFlags(common.BranchPageFlag)
+		p.SetCount(uint16(len(branch)))
+		common.WriteInodeToPage(branch, p)
+		require.Equal(t, children, pagesBelow(p, pageSize, nil))
+
+		p.SetCount(math.MaxUint16)
+		require.Nil(t, pagesBelow(p, pageSize, nil))
+	})
+	t.Run("other page", func(t *testing.T) {
+		buf := make([]byte, pageSize)
+		p := common.LoadPage(buf)
+		p.SetFlags(common.FreelistPageFlag)
+		p.SetCount(3)
+		require.Nil(t, pagesBelow(p, pageSize, nil))
+	})
 }

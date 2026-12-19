@@ -1145,32 +1145,41 @@ func (db *DB) page(id common.Pgid) *common.Page {
 	return (*common.Page)(unsafe.Pointer(&db.data[pos]))
 }
 
-// prefetchChildren hints to the kernel that the children of the given branch
-// page are about to be read, so that it can start reading all of them from
-// disk right away rather than one after the other as they are accessed. That
-// includes the overflow pages of the children that are read. It does nothing
-// for any other type of page. No page at or beyond the given high water mark
-// is looked at.
-func (db *DB) prefetchChildren(p *common.Page, hwm common.Pgid) {
+// prefetchFromPage hints to the kernel that the pages below the given page
+// are about to be read, so that it can start reading all of them from disk
+// right away rather than one after the other as they are accessed. For a
+// branch page these are its children, and for a leaf page the root pages of
+// the buckets nested in it. For the children of a branch page that includes
+// the overflow pages that are read. No page at or beyond the given high water
+// mark is looked at.
+func (db *DB) prefetchFromPage(p *common.Page, hwm common.Pgid) {
 	// There is no point in locating the pages if the kernel can't be told
 	// about them.
-	if !prefetchSupported || !p.IsBranchPage() {
+	if !prefetchSupported {
 		return
 	}
 
-	// The children haven't been verified yet. The mmap can be larger than
-	// the file, so only pages below the high water mark are safe to read.
+	// Neither the page nor the pages below it have been verified yet. The
+	// mmap can be larger than the file, so only pages below the high water
+	// mark are safe to read.
 	limit := common.Pgid(db.datasz / db.pageSize)
 	if limit > hwm {
 		limit = hwm
 	}
+	if p.Id() >= limit || uint64(p.Overflow()) >= uint64(limit-p.Id()) {
+		return
+	}
 
-	// Children that are next to each other in the file are requested with
-	// a single call.
-	elems := p.BranchPageElements()
-	for i := 0; i < len(elems); {
-		first, last := elems[i].Pgid(), elems[i].Pgid()
-		for i++; i < len(elems) && elems[i].Pgid() == last+1; i++ {
+	// Most pages don't reference more pages than fit into the buffer, so
+	// they are collected without allocating.
+	var buf [256]common.Pgid
+	ids := pagesBelow(p, (uint64(p.Overflow())+1)*uint64(db.pageSize), buf[:0])
+
+	// Pages that are next to each other in the file are requested with a
+	// single call.
+	for i := 0; i < len(ids); {
+		first, last := ids[i], ids[i]
+		for i++; i < len(ids) && ids[i] == last+1; i++ {
 			last++
 		}
 		if first >= limit {
@@ -1179,16 +1188,21 @@ func (db *DB) prefetchChildren(p *common.Page, hwm common.Pgid) {
 		db.prefetchPages(first, min(last, limit-1))
 	}
 
+	// The overflow pages of the root page of a bucket are left to be read
+	// when the bucket is visited.
+	if !p.IsBranchPage() {
+		return
+	}
+
 	// Whether a child has overflow pages is only known from its header,
 	// which is being read by now. Request these before any of the
 	// children is visited, so that they are read at the same time too.
-	for i := range elems {
-		id := elems[i].Pgid()
+	for _, id := range ids {
 		if id >= limit {
 			continue
 		}
 
-		// The overflow pages of a child are located by its id, so don't
+		// The overflow pages of a page are located by its id, so don't
 		// go by a header with another one. They have to be below the
 		// high water mark as well.
 		child := db.page(id)
@@ -1197,6 +1211,61 @@ func (db *DB) prefetchChildren(p *common.Page, hwm common.Pgid) {
 		}
 		forEachOverflowRead(child, db.pageSize, db.prefetchPages)
 	}
+}
+
+// pagesBelow returns the ids of the pages that are referenced by the given
+// page of the given size in bytes. For a branch page these are its children,
+// and for a leaf page the root pages of the buckets nested in it, each of
+// which has one unless it is inline. It returns nil for any other type of
+// page, and for a page whose elements don't fit into it, which is corrupt. The
+// ids are appended to the given slice, which is returned.
+func pagesBelow(p *common.Page, size uint64, ids []common.Pgid) []common.Pgid {
+	switch {
+	case p.IsBranchPage():
+		elementsEndOffset := uint64(common.PageHeaderSize) + uint64(p.Count())*uint64(common.BranchPageElementSize)
+		if elementsEndOffset > size {
+			return nil
+		}
+
+		elems := p.BranchPageElements()
+		for i := range elems {
+			ids = append(ids, elems[i].Pgid())
+		}
+		return ids
+
+	case p.IsLeafPage():
+		elementsEndOffset := uint64(common.PageHeaderSize) + uint64(p.Count())*uint64(common.LeafPageElementSize)
+		if elementsEndOffset > size {
+			return nil
+		}
+
+		for i := uint16(0); i < p.Count(); i++ {
+			if id := bucketRoot(p, i, size); id != 0 {
+				ids = append(ids, id)
+			}
+		}
+		return ids
+	}
+	return nil
+}
+
+// bucketRoot returns the root page of the bucket that is stored in the given
+// element of a leaf page of the given size in bytes. It returns 0 if the
+// element isn't a bucket or if the bucket is inline, which has no page of its
+// own. It also returns 0 if the header of the bucket is beyond the page,
+// which happens only if the page is corrupt.
+func bucketRoot(p *common.Page, i uint16, size uint64) common.Pgid {
+	elem := p.LeafPageElement(i)
+	if !elem.IsBucketEntry() {
+		return 0
+	}
+
+	valueOffset := uint64(common.PageHeaderSize) + uint64(i)*uint64(common.LeafPageElementSize) +
+		uint64(elem.Pos()) + uint64(elem.Ksize())
+	if valueOffset+uint64(common.BucketHeaderSize) > size {
+		return 0
+	}
+	return elem.Bucket().RootPage()
 }
 
 // forEachOverflowRead calls fn with the ranges of overflow pages of the given

@@ -14,6 +14,16 @@ type Inode struct {
 
 type Inodes []Inode
 
+// NewINode returns an inode with the given flags, page id, key and value.
+func NewINode(flags uint32, pgid Pgid, key []byte, value []byte) Inode {
+	return Inode{
+		flags: flags,
+		pgid:  pgid,
+		key:   key,
+		value: value,
+	}
+}
+
 func (in *Inode) Flags() uint32 {
 	return in.flags
 }
