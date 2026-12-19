@@ -249,7 +249,7 @@ func Open(path string, mode os.FileMode, options *Options) (db *DB, err error) {
 	}
 
 	// Open data file and separate sync handler for metadata writes.
-	if db.file, err = db.openFile(path, flag, mode); err != nil {
+	if db.file, err = openDataFile(db, path, flag, mode, options.Timeout); err != nil {
 		_ = db.close()
 		lg.Errorf("failed to open db file (%s): %v", path, err)
 		return nil, err
@@ -270,7 +270,7 @@ func Open(path string, mode os.FileMode, options *Options) (db *DB, err error) {
 	}
 
 	// Default values for test hooks
-	db.ops.writeAt = db.file.WriteAt
+	db.ops.writeAt = dataFileWriter(db)
 
 	if db.pageSize = options.PageSize; db.pageSize == 0 {
 		// Set the default page size to the OS page size.
