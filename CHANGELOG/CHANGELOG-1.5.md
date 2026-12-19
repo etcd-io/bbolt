@@ -1,6 +1,14 @@
 
 <hr>
 
+## v1.5.2(TBD)
+
+### BoltDB
+- [Add option `NoMadviseRandom` to skip `madvise(MADV_RANDOM)` on the data mmap](https://github.com/etcd-io/bbolt/pull/1405)
+- Fix [reject bucket names longer than `MaxKeySize`](https://github.com/etcd-io/bbolt/pull/1407)
+
+<hr>
+
 ## v1.5.1(2026-12-07)
 
 ### BoltDB
