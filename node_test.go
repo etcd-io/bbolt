@@ -156,7 +156,7 @@ func TestNode_splitIndex_MinKeys(t *testing.T) {
 				if count < n.minKeys()*2 {
 					continue
 				}
-				index, _ := n.splitIndex(threshold)
+				index, _ := n.splitIndex(threshold, 4096)
 				if int(index) < n.minKeys() || count-int(index) < n.minKeys() {
 					t.Fatalf("leaf=%v count=%d threshold=%d: split %d + %d violates minKeys=%d",
 						isLeaf, count, threshold, index, count-int(index), n.minKeys())
@@ -196,6 +196,51 @@ func TestNode_split_Leaf_TwoKeys(t *testing.T) {
 	children := n.parent.children
 	if len(children) != 2 || len(children[0].inodes) != 1 || len(children[1].inodes) != 1 {
 		t.Fatalf("exp=1+1; got %d pages", len(children))
+	}
+}
+
+// Ensure that leaves with elements that are large relative to the page size
+// still get 2 elements per page, instead of 1 element per page which would
+// waste half of the space.
+func TestNode_split_Leaf_FillPolicy(t *testing.T) {
+	for _, valueSize := range []int{1000, 1500, 2000} {
+		n := newTestNode(true, make([]int, 8)...)
+		for i := range n.inodes {
+			n.inodes[i].SetValue(make([]byte, valueSize))
+		}
+		n.bucket.FillPercent = DefaultFillPercent
+
+		nodes := n.split(4096)
+		if len(nodes) != 4 {
+			t.Fatalf("valueSize=%d: exp=4 pages; got=%d", valueSize, len(nodes))
+		}
+		for i, nd := range nodes {
+			if len(nd.inodes) != 2 {
+				t.Fatalf("valueSize=%d: page %d: exp=2 inodes; got=%d", valueSize, i, len(nd.inodes))
+			}
+		}
+	}
+}
+
+// Ensure that a huge element is separated from its small neighbours instead of
+// sharing an overflow page with them.
+func TestNode_split_Leaf_HugeElementInTheMiddle(t *testing.T) {
+	n := newTestNode(true, 100, 100, 10000, 100, 100)
+	n.bucket.FillPercent = DefaultFillPercent
+
+	nodes := n.split(4096)
+	var got []int
+	for _, nd := range nodes {
+		got = append(got, len(nd.inodes))
+	}
+	exp := []int{2, 1, 2}
+	if len(got) != len(exp) {
+		t.Fatalf("exp=%v; got=%v", exp, got)
+	}
+	for i := range exp {
+		if got[i] != exp[i] {
+			t.Fatalf("exp=%v; got=%v", exp, got)
+		}
 	}
 }
 

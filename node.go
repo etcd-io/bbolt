@@ -8,6 +8,10 @@ import (
 	"go.etcd.io/bbolt/internal/common"
 )
 
+// minKeysBeforeThreshold is the number of inodes a page gets before the fill
+// threshold is applied when splitting a node.
+const minKeysBeforeThreshold = 2
+
 // node represents an in-memory, deserialized page.
 type node struct {
 	bucket     *Bucket
@@ -243,7 +247,7 @@ func (n *node) splitTwo(pageSize uintptr) (*node, *node) {
 	threshold := int(float64(pageSize) * fillPercent)
 
 	// Determine split position and sizes of the two pages.
-	splitIndex, _ := n.splitIndex(threshold)
+	splitIndex, _ := n.splitIndex(threshold, pageSize)
 
 	// Split node into two separate nodes.
 	// If there's no parent then we'll need to create one.
@@ -267,10 +271,18 @@ func (n *node) splitTwo(pageSize uintptr) (*node, *node) {
 
 // splitIndex finds the position where a page will fill a given threshold.
 // It returns the index as well as the size of the first page.
+//
 // The first page always gets at least minKeys() inodes, and so does the
-// remainder (the second page).
+// remainder (the second page). Beyond that:
+//   - the fill threshold is only applied once the first page already has
+//     minKeysBeforeThreshold inodes, so pages don't end up sparsely filled
+//     when the elements are large relative to the page size;
+//   - a page holding fewer than minKeysBeforeThreshold inodes still stops
+//     before it would grow beyond pageSize, so a huge element doesn't drag
+//     its neighbours into an overflow page.
+//
 // This is only be called from split().
-func (n *node) splitIndex(threshold int) (index, sz uintptr) {
+func (n *node) splitIndex(threshold int, pageSize uintptr) (index, sz uintptr) {
 	sz = common.PageHeaderSize
 	minKeys := uintptr(n.minKeys())
 
@@ -282,9 +294,15 @@ func (n *node) splitIndex(threshold int) (index, sz uintptr) {
 		inode := n.inodes[index]
 		elsize := n.pageElementSize() + uintptr(len(inode.Key())) + uintptr(len(inode.Value()))
 
-		// If we already have the minimum number of keys and adding another
-		// node would put us over the threshold then exit and return.
-		if index >= minKeys && sz+elsize > uintptr(threshold) {
+		// Once we have the minimum number of keys, stop if adding another
+		// node would exceed the page size.
+		if index >= minKeys && sz+elsize > pageSize {
+			break
+		}
+
+		// Once we have enough keys to keep the page reasonably filled, stop
+		// if adding another node would put us over the threshold.
+		if index >= minKeysBeforeThreshold && sz+elsize > uintptr(threshold) {
 			break
 		}
 
