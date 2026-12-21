@@ -562,6 +562,17 @@ func (db *DB) mmap(minsz int) (err error) {
 		return err0
 	}
 
+	// The meta high-water mark covers every page the database has allocated,
+	// so the file has to be at least that long. A file cut short (an
+	// interrupted copy, a partial restore, a full disk) would otherwise open
+	// cleanly and fault on the first access to a page past EOF.
+	if meta := db.meta(); meta != nil {
+		if limit := common.Pgid(fileSize / db.pageSize); meta.Pgid() > limit {
+			lg.Errorf("file size %d is smaller than the meta high-water mark: %d pages allocated, %d in the file", fileSize, meta.Pgid(), limit)
+			return fmt.Errorf("%w: file size %d is smaller than the meta high-water mark of %d pages", berrors.ErrInvalid, fileSize, meta.Pgid())
+		}
+	}
+
 	return nil
 }
 

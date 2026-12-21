@@ -450,6 +450,52 @@ func TestOpen_FileTooSmall(t *testing.T) {
 	}
 }
 
+// Ensure that a database file truncated below the meta's high-water mark is
+// rejected at open time instead of faulting on the first page access.
+func TestOpen_FileTruncatedBelowHighWaterMark(t *testing.T) {
+	for _, readOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("readOnly=%t", readOnly), func(t *testing.T) {
+			path := tempfile()
+			defer os.RemoveAll(path)
+
+			db, err := bolt.Open(path, 0600, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Update(func(tx *bolt.Tx) error {
+				b, err := tx.CreateBucket([]byte("widgets"))
+				if err != nil {
+					return err
+				}
+				value := make([]byte, 1024)
+				for i := 0; i < 300; i++ {
+					if err := b.Put([]byte(fmt.Sprintf("%04d", i)), value); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			pageSize := int64(db.Info().PageSize)
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			// Cut the tail of the file, keeping more than the two pages Open
+			// has always required, so the meta high-water mark is past EOF.
+			if err := os.Truncate(path, 3*pageSize); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = bolt.Open(path, 0600, &bolt.Options{ReadOnly: readOnly})
+			if !errors.Is(err, bolt.ErrInvalid) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
 // TestDB_Open_InitialMmapSize tests if having InitialMmapSize large enough
 // to hold data from concurrent write transaction resolves the issue that
 // read transaction blocks the write transaction and causes deadlock.
