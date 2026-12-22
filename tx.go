@@ -24,13 +24,16 @@ type txid uint64
 // are using them. A long running read transaction can cause the database to
 // quickly grow.
 type Tx struct {
+	// stats must be the first field: it has 64-bit atomic counters, and on
+	// 32-bit platforms only the first word of a struct is 64-bit aligned.
+	stats TxStats
+
 	writable       bool
 	managed        bool
 	db             *DB
 	meta           *meta
 	root           Bucket
 	pages          map[pgid]*page
-	stats          TxStats
 	commitHandlers []func()
 
 	// WriteFlag specifies the flag for write-related methods like WriteTo().
