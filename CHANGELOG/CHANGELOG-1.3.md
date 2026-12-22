@@ -6,6 +6,8 @@ Note that we start to track changes starting from v1.3.7.
 
 ### BoltDB
 - Fix [reject bucket names longer than `MaxKeySize`](https://github.com/etcd-io/bbolt/pull/1413)
+- Fix [crash on 32-bit CPUs](https://github.com/etcd-io/bbolt/pull/1421)
+
 
 <hr>
 

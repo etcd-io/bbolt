@@ -6,6 +6,7 @@
 ### BoltDB
 - [Add option `NoMadviseRandom` to skip `madvise(MADV_RANDOM)` on the data mmap](https://github.com/etcd-io/bbolt/pull/1409)
 - Fix [reject bucket names longer than `MaxKeySize`](https://github.com/etcd-io/bbolt/pull/1406)
+- Fix [crash on 32-bit CPUs](https://github.com/etcd-io/bbolt/pull/1419)
 
 <hr>
 
