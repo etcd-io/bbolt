@@ -99,8 +99,6 @@ func TestSurgery_CopyPage(t *testing.T) {
 	assert.Equal(t, pageDataWithoutPageId(srcPageId3Data), pageDataWithoutPageId(dstPageId2Data))
 }
 
-// TODO(ahrtr): add test case below for `surgery clear-page` command:
-//  1. The page is a branch page. All its children should become free pages.
 func TestSurgery_ClearPage(t *testing.T) {
 	pageSize := 4096
 	db := btesting.MustCreateDBWithOption(t, &bolt.Options{PageSize: pageSize})
@@ -134,6 +132,124 @@ func TestSurgery_ClearPage(t *testing.T) {
 	p := common.LoadPage(dstPageId3Data)
 	assert.Equal(t, uint16(0), p.Count())
 	assert.Equal(t, uint32(0), p.Overflow())
+}
+
+// TestSurgery_ClearPage_BranchPage verifies that none of the descendants of a
+// cleared branch page is reachable any more, i.e. they are all orphaned.
+func TestSurgery_ClearPage_BranchPage(t *testing.T) {
+	pageSize := 4096
+	db := btesting.MustCreateDBWithOption(t, &bolt.Options{PageSize: pageSize})
+	srcPath := db.Path()
+
+	// Insert enough sample data to get at least one branch page
+	t.Log("Insert some sample data")
+	err := db.Fill([]byte("data"), 10, 200,
+		func(tx int, k int) []byte { return []byte(fmt.Sprintf("%04d", tx*10000+k)) },
+		func(tx int, k int) []byte { return make([]byte, 10) },
+	)
+	require.NoError(t, err)
+
+	defer requireDBNoChange(t, dbData(t, srcPath), srcPath)
+
+	// Use the root page of the bucket, which must be a branch page. Note
+	// we can't just pick any branch page, because it might be a stale one
+	// freed by previous transactions.
+	var pageId uint64
+	err = db.View(func(tx *bolt.Tx) error {
+		pageId = uint64(tx.Bucket([]byte("data")).Root())
+		return nil
+	})
+	require.NoError(t, err)
+	rootPage, _, err := guts_cli.ReadPage(srcPath, pageId)
+	require.NoError(t, err)
+	require.True(t, rootPage.IsBranchPage())
+	children := descendantPageIds(t, srcPath, pageId)
+	require.NotEmpty(t, children)
+	t.Logf("The branch page %d has descendants: %v", pageId, children)
+
+	reachableBefore := reachablePageIds(t, srcPath)
+	for _, id := range children {
+		require.Contains(t, reachableBefore, id)
+	}
+
+	// clear the branch page
+	t.Logf("clear page %d", pageId)
+	cleared := filepath.Join(t.TempDir(), "cleared")
+	rootCmd := command.NewRootCommand()
+	rootCmd.SetArgs([]string{
+		"surgery", "clear-page", srcPath,
+		"--output", cleared,
+		"--pageId", fmt.Sprintf("%d", pageId),
+	})
+	err = rootCmd.Execute()
+	require.NoError(t, err)
+
+	t.Log("Verify result")
+	p, _, err := guts_cli.ReadPage(cleared, pageId)
+	require.NoError(t, err)
+	require.True(t, p.IsBranchPage())
+	require.Equal(t, uint16(0), p.Count())
+
+	// None of the descendants is reachable any more, while the cleared page
+	// itself is still referenced by its parent (or by the meta page).
+	reachableAfter := reachablePageIds(t, cleared)
+	for _, id := range children {
+		assert.NotContains(t, reachableAfter, id)
+	}
+	assert.Contains(t, reachableAfter, common.Pgid(pageId))
+	assert.Len(t, reachableAfter, len(reachableBefore)-len(children))
+}
+
+// reachablePageIds returns the ids of all the pages reachable from the root
+// bucket, including the root bucket's root page and the pages of all buckets.
+func reachablePageIds(t *testing.T, path string) map[common.Pgid]struct{} {
+	rootPgid, _, err := guts_cli.GetRootPage(path)
+	require.NoError(t, err)
+
+	reachable := make(map[common.Pgid]struct{})
+	var walk func(id common.Pgid)
+	walk = func(id common.Pgid) {
+		p, _, err := guts_cli.ReadPage(path, uint64(id))
+		require.NoError(t, err)
+		reachable[id] = struct{}{}
+
+		switch {
+		case p.IsBranchPage():
+			for _, elem := range p.BranchPageElements() {
+				walk(elem.Pgid())
+			}
+		case p.IsLeafPage():
+			for i := uint16(0); i < p.Count(); i++ {
+				elem := p.LeafPageElement(i)
+				if !elem.IsBucketEntry() {
+					continue
+				}
+				// inline buckets have no root page
+				if root := common.LoadBucket(elem.Value()).RootPage(); root != 0 {
+					walk(root)
+				}
+			}
+		}
+	}
+	walk(rootPgid)
+	return reachable
+}
+
+// descendantPageIds returns the ids of all the descendants of the given page.
+func descendantPageIds(t *testing.T, path string, pageId uint64) []common.Pgid {
+	p, _, err := guts_cli.ReadPage(path, pageId)
+	require.NoError(t, err)
+	if !p.IsBranchPage() {
+		return nil
+	}
+
+	var ids []common.Pgid
+	for _, elem := range p.BranchPageElements() {
+		childId := elem.Pgid()
+		ids = append(ids, childId)
+		ids = append(ids, descendantPageIds(t, path, uint64(childId))...)
+	}
+	return ids
 }
 
 func TestSurgery_ClearPageElements_Without_Overflow(t *testing.T) {
