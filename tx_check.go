@@ -194,6 +194,7 @@ func (tx *Tx) recursivelyCheckPage(
 		return maxKeyInSubtree
 	case p.IsLeafPage():
 		runningMin := minKeyClosed
+		prefetched := false
 		for i := range p.LeafPageElements() {
 			elem := p.LeafPageElement(uint16(i))
 			verifyKeyOrder(pgId, "leaf", i, elem.Key(), runningMin, maxKeyOpen, ch, keyToString, pagesStack)
@@ -201,6 +202,15 @@ func (tx *Tx) recursivelyCheckPage(
 
 			// Check the bucket nested under this key.
 			if elem.IsBucketEntry() {
+				// The other buckets in this page are visited after
+				// this one. Have the kernel start reading the root
+				// pages of all of them before the first is visited,
+				// a hint for a page right before it is accessed
+				// doesn't help.
+				if !prefetched {
+					tx.db.prefetchBucketRoots(p, i)
+					prefetched = true
+				}
 				tx.recursivelyCheckBucket(openBucket(tx, elem.Value()), reachable, freed, kvStringer, ch)
 			}
 		}

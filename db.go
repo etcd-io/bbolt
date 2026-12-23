@@ -1199,6 +1199,25 @@ func (db *DB) prefetchChildren(p *common.Page, hwm common.Pgid) {
 	}
 }
 
+// prefetchBucketRoots hints to the kernel that the root pages of the buckets
+// in the given leaf page, starting from the given element, are about to be
+// read. An inline bucket has no page of its own.
+func (db *DB) prefetchBucketRoots(p *common.Page, from int) {
+	if !prefetchSupported {
+		return
+	}
+
+	for i := from; i < int(p.Count()); i++ {
+		elem := p.LeafPageElement(uint16(i))
+		if !elem.IsBucketEntry() {
+			continue
+		}
+		if root := elem.Bucket().RootPage(); root != 0 {
+			db.prefetchPages(root, root)
+		}
+	}
+}
+
 // forEachOverflowRead calls fn with the ranges of overflow pages of the given
 // page that are read when the freelist is reconstructed. For a branch page
 // that is all of them. For a leaf page it is only those that hold a key or a
