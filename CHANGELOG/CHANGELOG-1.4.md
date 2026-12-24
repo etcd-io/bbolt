@@ -1,11 +1,22 @@
 
 <hr>
 
-## v1.4.4(TBD)
+## v1.4.5(TBD)
+
+### BoltDB
+- [Add option `NoMadviseRandom` to skip `madvise(MADV_RANDOM)` on the data mmap](https://github.com/etcd-io/bbolt/pull/1409)
+- Fix [reject bucket names longer than `MaxKeySize`](https://github.com/etcd-io/bbolt/pull/1406)
+- Fix [crash on 32-bit CPUs](https://github.com/etcd-io/bbolt/pull/1419)
+
+<hr>
+
+## v1.4.4(2026-12-07)
 
 ### BoltDB
 - Fix [`Bucket.Stats()` panic on branch pages with zero elements](https://github.com/etcd-io/bbolt/pull/1172)
 - [Improve performance by replacing Assert checks](https://github.com/etcd-io/bbolt/pull/1183)
+- Fix [Check overflow pages for reachable-freed corruption in `Tx.Check`](https://github.com/etcd-io/bbolt/pull/1378)
+- Fix [persisting incorrect free page IDs when deleting a bucket with multiple nested buckets](https://github.com/etcd-io/bbolt/pull/1382)
 
 ### CMD
 - [Reject compacting a database onto itself](https://github.com/etcd-io/bbolt/pull/1296)

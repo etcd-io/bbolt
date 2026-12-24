@@ -4,21 +4,44 @@ import (
 	"encoding/hex"
 	"fmt"
 
+	berrors "go.etcd.io/bbolt/errors"
 	"go.etcd.io/bbolt/internal/common"
 )
 
 // Check performs several consistency checks on the database for this transaction.
 // An error is returned if any inconsistency is found.
 //
-// It can be safely run concurrently on a writable transaction. However, this
-// incurs a high cost for large databases and databases with a lot of subbuckets
-// because of caching. This overhead can be removed if running on a read-only
-// transaction, however, it is not safe to execute other writer transactions at
-// the same time.
+// Check must be called in a read-only transaction. Calling it in a writable
+// transaction isn't supported, and the returned channel yields
+// ErrTxWritable. In a writable transaction, the changes which haven't been
+// committed yet aren't visible in the db file, from which the pages are read,
+// so a passing result wouldn't mean the transaction's changes are consistent;
+// on the other hand, bucket information is read from memory, which may already
+// include the uncommitted changes, so the two views can be inconsistent.
+//
+// However, even in a read-only transaction, it is not safe to execute
+// other writable transactions at the same time, because Check compares the
+// pages that the read-only transaction sees with the live freelist, which
+// a writable transaction may change. It may generate false positive errors.
 //
 // It also allows users to provide a customized `KVStringer` implementation,
 // so that bolt can generate human-readable diagnostic messages.
 func (tx *Tx) Check(options ...CheckOption) <-chan error {
+	if tx.writable {
+		ch := make(chan error, 1)
+		ch <- berrors.ErrTxWritable
+		close(ch)
+		return ch
+	}
+	return tx.startCheck(options...)
+}
+
+// startCheck runs the consistency check in a goroutine. Commit calls it
+// directly instead of Check: by then the pages are already written, and
+// tx.meta and the bucket state are final, so the check is consistent even in
+// a writable transaction. Any restriction on calling Check in a writable
+// transaction should be added to Check only.
+func (tx *Tx) startCheck(options ...CheckOption) <-chan error {
 	chkConfig := checkConfig{
 		kvStringer: HexKVStringer(),
 	}
@@ -84,47 +107,12 @@ func (tx *Tx) check(cfg checkConfig, ch chan error) {
 			return
 		}
 
-		tx.recursivelyCheckPage(common.Pgid(cfg.pageId), reachable, freed, cfg.kvStringer, ch)
+		tx.recursivelyCheckPage(common.Pgid(cfg.pageId), nil, nil, nil, reachable, freed, cfg.kvStringer, ch)
 	}
 }
 
-func (tx *Tx) recursivelyCheckPage(pageId common.Pgid, reachable map[common.Pgid]*common.Page, freed map[common.Pgid]bool,
-	kvStringer KVStringer, ch chan error) {
-	tx.checkInvariantProperties(pageId, reachable, freed, kvStringer, ch)
-	tx.recursivelyCheckBucketInPage(pageId, reachable, freed, kvStringer, ch)
-}
-
-func (tx *Tx) recursivelyCheckBucketInPage(pageId common.Pgid, reachable map[common.Pgid]*common.Page, freed map[common.Pgid]bool,
-	kvStringer KVStringer, ch chan error) {
-	p := tx.page(pageId)
-
-	switch {
-	case p.IsBranchPage():
-		for i := range p.BranchPageElements() {
-			elem := p.BranchPageElement(uint16(i))
-			tx.recursivelyCheckBucketInPage(elem.Pgid(), reachable, freed, kvStringer, ch)
-		}
-	case p.IsLeafPage():
-		for i := range p.LeafPageElements() {
-			elem := p.LeafPageElement(uint16(i))
-			if elem.IsBucketEntry() {
-				inBkt := common.NewInBucket(pageId, 0)
-				tmpBucket := &Bucket{
-					InBucket:    &inBkt,
-					rootNode:    &node{isLeaf: p.IsLeafPage()},
-					FillPercent: DefaultFillPercent,
-					tx:          tx,
-				}
-				if child := tmpBucket.Bucket(elem.Key()); child != nil {
-					tx.recursivelyCheckBucket(child, reachable, freed, kvStringer, ch)
-				}
-			}
-		}
-	default:
-		ch <- fmt.Errorf("unexpected page type (flags: %x) for pgId:%d", p.Flags(), pageId)
-	}
-}
-
+// recursivelyCheckBucket verifies the invariant properties of the given
+// bucket and of all buckets nested within it. It reads every page only once.
 func (tx *Tx) recursivelyCheckBucket(b *Bucket, reachable map[common.Pgid]*common.Page, freed map[common.Pgid]bool,
 	kvStringer KVStringer, ch chan error) {
 	// Ignore inline buckets.
@@ -132,24 +120,7 @@ func (tx *Tx) recursivelyCheckBucket(b *Bucket, reachable map[common.Pgid]*commo
 		return
 	}
 
-	tx.checkInvariantProperties(b.RootPage(), reachable, freed, kvStringer, ch)
-
-	// Check each bucket within this bucket.
-	_ = b.ForEachBucket(func(k []byte) error {
-		if child := b.Bucket(k); child != nil {
-			tx.recursivelyCheckBucket(child, reachable, freed, kvStringer, ch)
-		}
-		return nil
-	})
-}
-
-func (tx *Tx) checkInvariantProperties(pageId common.Pgid, reachable map[common.Pgid]*common.Page, freed map[common.Pgid]bool,
-	kvStringer KVStringer, ch chan error) {
-	tx.forEachPage(pageId, func(p *common.Page, _ int, stack []common.Pgid) {
-		verifyPageReachable(p, tx.meta.Pgid(), stack, reachable, freed, ch)
-	})
-
-	tx.recursivelyCheckPageKeyOrder(pageId, kvStringer.KeyToString, ch)
+	tx.recursivelyCheckPage(b.RootPage(), nil, nil, nil, reachable, freed, kvStringer, ch)
 }
 
 func verifyPageReachable(p *common.Page, hwm common.Pgid, stack []common.Pgid, reachable map[common.Pgid]*common.Page, freed map[common.Pgid]bool, ch chan error) {
@@ -157,44 +128,56 @@ func verifyPageReachable(p *common.Page, hwm common.Pgid, stack []common.Pgid, r
 		ch <- fmt.Errorf("page %d: out of bounds: %d (stack: %v)", int(p.Id()), int(hwm), stack)
 	}
 
-	// Ensure each page is only referenced once.
+	// Ensure each page is only referenced once and is not on the freelist.
 	for i := common.Pgid(0); i <= common.Pgid(p.Overflow()); i++ {
 		var id = p.Id() + i
 		if _, ok := reachable[id]; ok {
 			ch <- fmt.Errorf("page %d: multiple references (stack: %v)", int(id), stack)
 		}
 		reachable[id] = p
+		if freed[id] {
+			ch <- fmt.Errorf("page %d: reachable freed", int(id))
+		}
 	}
 
 	// We should only encounter un-freed leaf and branch pages.
-	if freed[p.Id()] {
-		ch <- fmt.Errorf("page %d: reachable freed", int(p.Id()))
-	} else if !p.IsBranchPage() && !p.IsLeafPage() {
+	if !freed[p.Id()] && !p.IsBranchPage() && !p.IsLeafPage() {
 		ch <- fmt.Errorf("page %d: invalid type: %s (stack: %v)", int(p.Id()), p.Typ(), stack)
 	}
 }
 
-// recursivelyCheckPageKeyOrder verifies database consistency with respect to b-tree
-// key order constraints:
-//   - keys on pages must be sorted
-//   - keys on children pages are between 2 consecutive keys on the parent's branch page).
-func (tx *Tx) recursivelyCheckPageKeyOrder(pgId common.Pgid, keyToString func([]byte) string, ch chan error) {
-	tx.recursivelyCheckPageKeyOrderInternal(pgId, nil, nil, nil, keyToString, ch)
-}
-
-// recursivelyCheckPageKeyOrderInternal verifies that all keys in the subtree rooted at `pgid` are:
-//   - >=`minKeyClosed` (can be nil)
-//   - <`maxKeyOpen` (can be nil)
-//   - Are in right ordering relationship to their parents.
-//     `pagesStack` is expected to contain IDs of pages from the tree root to `pgid` for the clean debugging message.
-func (tx *Tx) recursivelyCheckPageKeyOrderInternal(
+// recursivelyCheckPage verifies the subtree rooted at `pgId`:
+//   - every page is reachable only once and is not freed.
+//   - keys on pages must be sorted.
+//   - keys on children pages are between 2 consecutive keys on the parent's branch page.
+//   - all keys are >=`minKeyClosed` (can be nil) and <`maxKeyOpen` (can be nil).
+//   - the same holds for every bucket nested within the subtree.
+//
+// `pagesStack` is expected to contain IDs of pages from the bucket's root to
+// the parent of `pgId` for the clean debugging message.
+func (tx *Tx) recursivelyCheckPage(
 	pgId common.Pgid, minKeyClosed, maxKeyOpen []byte, pagesStack []common.Pgid,
-	keyToString func([]byte) string, ch chan error) (maxKeyInSubtree []byte) {
+	reachable map[common.Pgid]*common.Page, freed map[common.Pgid]bool,
+	kvStringer KVStringer, ch chan error) (maxKeyInSubtree []byte) {
 
 	p := tx.page(pgId)
 	pagesStack = append(pagesStack, pgId)
+	verifyPageReachable(p, tx.meta.Pgid(), pagesStack, reachable, freed, ch)
+
+	// The children of a branch page are visited next. Reading them one by
+	// one as they are accessed is slow on storage with a high latency, so
+	// have the kernel start reading all of them already.
+	tx.db.prefetchChildren(p, tx.meta.Pgid())
+
+	keyToString := kvStringer.KeyToString
 	switch {
 	case p.IsBranchPage():
+		// A branch page without elements doesn't lead to any page below
+		// it, which a valid branch page always does.
+		if p.Count() == 0 {
+			ch <- fmt.Errorf("page %d: branch page has no elements (stack: %v)", int(pgId), pagesStack)
+		}
+
 		// For branch page we navigate ranges of all subpages.
 		runningMin := minKeyClosed
 		for i := range p.BranchPageElements() {
@@ -205,16 +188,31 @@ func (tx *Tx) recursivelyCheckPageKeyOrderInternal(
 			if i < len(p.BranchPageElements())-1 {
 				maxKey = p.BranchPageElement(uint16(i + 1)).Key()
 			}
-			maxKeyInSubtree = tx.recursivelyCheckPageKeyOrderInternal(elem.Pgid(), elem.Key(), maxKey, pagesStack, keyToString, ch)
+			maxKeyInSubtree = tx.recursivelyCheckPage(elem.Pgid(), elem.Key(), maxKey, pagesStack, reachable, freed, kvStringer, ch)
 			runningMin = maxKeyInSubtree
 		}
 		return maxKeyInSubtree
 	case p.IsLeafPage():
 		runningMin := minKeyClosed
+		prefetched := false
 		for i := range p.LeafPageElements() {
 			elem := p.LeafPageElement(uint16(i))
 			verifyKeyOrder(pgId, "leaf", i, elem.Key(), runningMin, maxKeyOpen, ch, keyToString, pagesStack)
 			runningMin = elem.Key()
+
+			// Check the bucket nested under this key.
+			if elem.IsBucketEntry() {
+				// The other buckets in this page are visited after
+				// this one. Have the kernel start reading the root
+				// pages of all of them before the first is visited,
+				// a hint for a page right before it is accessed
+				// doesn't help.
+				if !prefetched {
+					tx.db.prefetchBucketRoots(p, i)
+					prefetched = true
+				}
+				tx.recursivelyCheckBucket(openBucket(tx, elem.Value()), reachable, freed, kvStringer, ch)
+			}
 		}
 		if p.Count() > 0 {
 			return p.LeafPageElement(p.Count() - 1).Key()

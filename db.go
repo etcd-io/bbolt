@@ -83,6 +83,18 @@ type DB struct {
 	// syscall.MAP_POPULATE on Linux 2.6.23+ for sequential read-ahead.
 	MmapFlags int
 
+	// NoMadviseRandom skips madvise(MADV_RANDOM) on the memory-mapped data
+	// file, so the kernel applies its default readahead and page aging.
+	//
+	// Since Linux 6.4, MADV_RANDOM also stops accesses through the mapping
+	// from counting as recent use. Under memory pressure the cached pages
+	// are then evicted early, and anything that reads many of them, such as
+	// etcd compaction, faults them back in one page at a time. See
+	// https://github.com/etcd-io/bbolt/issues/939.
+	//
+	// It has no effect on platforms where bbolt does not call madvise.
+	NoMadviseRandom bool
+
 	// MaxBatchSize is the maximum size of a batch. Default value is
 	// copied from DefaultMaxBatchSize in Open.
 	//
@@ -187,6 +199,7 @@ func Open(path string, mode os.FileMode, options *Options) (db *DB, err error) {
 	db.NoSync = options.NoSync
 	db.NoGrowSync = options.NoGrowSync
 	db.MmapFlags = options.MmapFlags
+	db.NoMadviseRandom = options.NoMadviseRandom
 	db.NoFreelistSync = options.NoFreelistSync
 	db.PreLoadFreelist = options.PreLoadFreelist
 	db.FreelistType = options.FreelistType
@@ -1132,6 +1145,184 @@ func (db *DB) page(id common.Pgid) *common.Page {
 	return (*common.Page)(unsafe.Pointer(&db.data[pos]))
 }
 
+// prefetchChildren hints to the kernel that the children of the given branch
+// page are about to be read, so that it can start reading all of them from
+// disk right away rather than one after the other as they are accessed. That
+// includes the overflow pages of the children that are read. It does nothing
+// for any other type of page. No page at or beyond the given high water mark
+// is looked at.
+func (db *DB) prefetchChildren(p *common.Page, hwm common.Pgid) {
+	// There is no point in locating the pages if the kernel can't be told
+	// about them.
+	if !prefetchSupported || !p.IsBranchPage() {
+		return
+	}
+
+	// The children haven't been verified yet. The mmap can be larger than
+	// the file, so only pages below the high water mark are safe to read.
+	limit := common.Pgid(db.datasz / db.pageSize)
+	if limit > hwm {
+		limit = hwm
+	}
+
+	// Children that are next to each other in the file are requested with
+	// a single call.
+	elems := p.BranchPageElements()
+	for i := 0; i < len(elems); {
+		first, last := elems[i].Pgid(), elems[i].Pgid()
+		for i++; i < len(elems) && elems[i].Pgid() == last+1; i++ {
+			last++
+		}
+		if first >= limit {
+			continue
+		}
+		db.prefetchPages(first, min(last, limit-1))
+	}
+
+	// Whether a child has overflow pages is only known from its header,
+	// which is being read by now. Request these before any of the
+	// children is visited, so that they are read at the same time too.
+	for i := range elems {
+		id := elems[i].Pgid()
+		if id >= limit {
+			continue
+		}
+
+		// The overflow pages of a child are located by its id, so don't
+		// go by a header with another one. They have to be below the
+		// high water mark as well.
+		child := db.page(id)
+		if child.Id() != id || uint64(child.Overflow()) >= uint64(limit-id) {
+			continue
+		}
+		forEachOverflowRead(child, db.pageSize, db.prefetchPages)
+	}
+}
+
+// prefetchBucketRoots hints to the kernel that the root pages of the buckets
+// in the given leaf page, starting from the given element, are about to be
+// read. An inline bucket has no page of its own.
+func (db *DB) prefetchBucketRoots(p *common.Page, from int) {
+	if !prefetchSupported {
+		return
+	}
+
+	for i := from; i < int(p.Count()); i++ {
+		elem := p.LeafPageElement(uint16(i))
+		if !elem.IsBucketEntry() {
+			continue
+		}
+		if root := elem.Bucket().RootPage(); root != 0 {
+			db.prefetchPages(root, root)
+		}
+	}
+}
+
+// forEachOverflowRead calls fn with the ranges of overflow pages of the given
+// page that are read when the freelist is reconstructed. For a branch page
+// that is all of them. For a leaf page it is only those that hold a key or a
+// bucket: the values, which is what large leaf pages mostly consist of, are
+// not looked at, so they are not worth reading from disk.
+func forEachOverflowRead(p *common.Page, pageSize int, fn func(first, last common.Pgid)) {
+	overflow := common.Pgid(p.Overflow())
+	if overflow == 0 || pageSize <= 0 {
+		return
+	}
+
+	if p.IsBranchPage() {
+		fn(p.Id()+1, p.Id()+overflow)
+		return
+	}
+	if !p.IsLeafPage() {
+		return
+	}
+
+	// Don't read elements from beyond the page if its count is corrupt.
+	elementsEndOffset := uint64(common.PageHeaderSize) + uint64(p.Count())*uint64(common.LeafPageElementSize)
+	if elementsEndOffset > (uint64(overflow)+1)*uint64(pageSize) {
+		return
+	}
+
+	// The elements are stored in order, so remembering the last page that
+	// was reported is enough to not report a page twice. It starts out as
+	// the page itself, which has been read already.
+	var reported common.Pgid
+	for i := uint16(0); i < p.Count(); i++ {
+		elem := p.LeafPageElement(i)
+		size := uint64(elem.Ksize())
+		// If the entry is a bucket, recursivelyCheckPage also calls
+		// openBucket(tx, elem.Value()), so for bucket entries the value
+		// is read as well.
+		if elem.IsBucketEntry() {
+			size += uint64(elem.Vsize())
+		}
+		if size == 0 {
+			continue
+		}
+
+		// The pages that the key is on, relative to the page itself.
+		// The offsets are computed with 64 bits, the sizes of a
+		// corrupt element could make them wrap around with less.
+		start := uint64(common.PageHeaderSize) + uint64(i)*uint64(common.LeafPageElementSize) + uint64(elem.Pos())
+		first := max(common.Pgid(start/uint64(pageSize)), reported+1)
+		last := min(common.Pgid((start+size-1)/uint64(pageSize)), overflow)
+		if first > last {
+			continue
+		}
+
+		fn(p.Id()+first, p.Id()+last)
+		reported = last
+	}
+}
+
+// prefetchChunkSize is the most that is requested with a single hint. It is
+// the default size of the readahead window on Linux.
+const prefetchChunkSize = 128 * 1024
+
+// prefetchPages hints to the kernel that the given range of pages is about to
+// be read.
+func (db *DB) prefetchPages(first, last common.Pgid) {
+	start, end, ok := prefetchRange(first, last, db.pageSize, os.Getpagesize(), db.datasz)
+	if !ok {
+		return
+	}
+
+	// Linux reads at most as much as the readahead window of the device
+	// for a single hint and leaves the rest of the range to page faults,
+	// so a large range is requested in chunks.
+	for start < end {
+		chunkEnd := end
+		if end-start > prefetchChunkSize {
+			chunkEnd = start + prefetchChunkSize
+		}
+		madviseWillNeed(db.data[start:chunkEnd:chunkEnd])
+		start = chunkEnd
+	}
+}
+
+// prefetchRange returns the range of bytes within a mmap of the given size
+// that holds the given range of pages. The range is widened to start and end
+// at boundaries of OS pages, which can be larger than the pages of a database.
+func prefetchRange(first, last common.Pgid, pageSize, osPageSize, mmapSize int) (int, int, bool) {
+	// Don't touch anything beyond the mmap. That also takes care of page
+	// ids that are too large for the offsets below to be computed.
+	if first > last || uint64(last) >= uint64(mmapSize/pageSize) {
+		return 0, 0, false
+	}
+
+	start := int(first) * pageSize
+	end := (int(last) + 1) * pageSize
+
+	// The end is limited to the mmap before it is rounded up, since it
+	// could overflow otherwise.
+	start -= start % osPageSize
+	if rem := end % osPageSize; rem != 0 {
+		end += min(osPageSize-rem, mmapSize-end)
+	}
+
+	return start, end, true
+}
+
 // pageInBuffer retrieves a page reference from a given byte array based on the current page size.
 func (db *DB) pageInBuffer(b []byte, id common.Pgid) *common.Page {
 	return (*common.Page)(unsafe.Pointer(&b[id*common.Pgid(db.pageSize)]))
@@ -1350,6 +1541,9 @@ type Options struct {
 	// Sets the DB.MmapFlags flag before memory mapping the file.
 	MmapFlags int
 
+	// Sets the DB.NoMadviseRandom flag before memory mapping the file.
+	NoMadviseRandom bool
+
 	// InitialMmapSize is the initial mmap size of the database
 	// in bytes. Read transactions won't block write transaction
 	// if the InitialMmapSize is large enough to hold database mmap
@@ -1400,8 +1594,8 @@ func (o *Options) String() string {
 		return "{}"
 	}
 
-	return fmt.Sprintf("{Timeout: %s, NoGrowSync: %t, NoFreelistSync: %t, PreLoadFreelist: %t, FreelistType: %s, ReadOnly: %t, MmapFlags: %x, InitialMmapSize: %d, PageSize: %d, MaxSize: %d, NoSync: %t, OpenFile: %p, Mlock: %t, Logger: %p, NoStatistics: %t}",
-		o.Timeout, o.NoGrowSync, o.NoFreelistSync, o.PreLoadFreelist, o.FreelistType, o.ReadOnly, o.MmapFlags, o.InitialMmapSize, o.PageSize, o.MaxSize, o.NoSync, o.OpenFile, o.Mlock, o.Logger, o.NoStatistics)
+	return fmt.Sprintf("{Timeout: %s, NoGrowSync: %t, NoFreelistSync: %t, PreLoadFreelist: %t, FreelistType: %s, ReadOnly: %t, MmapFlags: %x, NoMadviseRandom: %t, InitialMmapSize: %d, PageSize: %d, MaxSize: %d, NoSync: %t, OpenFile: %p, Mlock: %t, Logger: %p, NoStatistics: %t}",
+		o.Timeout, o.NoGrowSync, o.NoFreelistSync, o.PreLoadFreelist, o.FreelistType, o.ReadOnly, o.MmapFlags, o.NoMadviseRandom, o.InitialMmapSize, o.PageSize, o.MaxSize, o.NoSync, o.OpenFile, o.Mlock, o.Logger, o.NoStatistics)
 
 }
 
