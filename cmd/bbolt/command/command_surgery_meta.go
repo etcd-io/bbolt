@@ -1,6 +1,7 @@
 package command
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -62,7 +63,9 @@ func surgeryMetaValidateFunc(srcDBPath string) error {
 			fmt.Fprintf(os.Stdout, "The meta page %d is valid!\n", i)
 		}
 
-		pageSize = m.PageSize()
+		if i == 0 {
+			pageSize = secondMetaPageSize(srcDBPath, m)
+		}
 	}
 
 	return nil
@@ -150,7 +153,10 @@ func surgeryMetaUpdateFunc(srcDBPath string, cfg surgeryMetaUpdateOptions) error
 		if err != nil {
 			return fmt.Errorf("read the first meta page failed: %w", err)
 		}
-		pageSize = m0.PageSize()
+		pageSize = secondMetaPageSize(cfg.outputDBFilePath, m0)
+		if pageSize == 0 {
+			return errors.New("can't locate the second meta page, because both meta pages are invalid")
+		}
 	}
 
 	// update the specified meta page
@@ -228,6 +234,29 @@ func updateMetaField(m *common.Meta, fields map[string]uint64) bool {
 	}
 
 	return changed
+}
+
+// secondMetaPageSize returns the page size used to locate the second meta
+// page. The page size of a valid first meta page is used. If the first meta
+// page is invalid, its page size can't be trusted, so the possible page sizes
+// are probed for a valid second meta page, in the same way as bbolt does when
+// opening a db. If none is found, the page size of the first meta page is
+// returned.
+func secondMetaPageSize(dbPath string, m0 *common.Meta) uint32 {
+	if m0.Validate() == nil {
+		return m0.PageSize()
+	}
+	for i := 0; i <= 14; i++ {
+		pageSize := uint32(1024 << i)
+		m1, _, err := ReadMetaPageAt(dbPath, 1, pageSize)
+		if err != nil {
+			break
+		}
+		if m1.Validate() == nil && m1.PageSize() == pageSize {
+			return pageSize
+		}
+	}
+	return m0.PageSize()
 }
 
 func ReadMetaPageAt(dbPath string, metaPageId uint32, pageSize uint32) (*common.Meta, []byte, error) {
