@@ -174,6 +174,39 @@ func TestSurgery_Meta_FirstMetaPageInvalid(t *testing.T) {
 		require.Equal(t, common.Pgid(40), m.Freelist())
 	})
 
+	t.Run("update after the first meta page was updated without pageSize", func(t *testing.T) {
+		// The first meta page is valid afterwards, but its page size is 0.
+		meta0Updated := filepath.Join(t.TempDir(), "db")
+		rootCmd := command.NewRootCommand()
+		rootCmd.SetArgs([]string{
+			"surgery", "meta", "update", srcPath,
+			"--output", meta0Updated,
+			"--meta-page", "0",
+			"--fields", "freelist:40",
+		})
+		require.NoError(t, rootCmd.Execute())
+		m, _, err := command.ReadMetaPageAt(meta0Updated, 0, 0)
+		require.NoError(t, err)
+		require.NoError(t, m.Validate())
+		require.Zero(t, m.PageSize())
+
+		output := filepath.Join(t.TempDir(), "db")
+		rootCmd = command.NewRootCommand()
+		rootCmd.SetArgs([]string{
+			"surgery", "meta", "update", meta0Updated,
+			"--output", output,
+			"--meta-page", "1",
+			"--fields", "freelist:40",
+		})
+		require.NoError(t, rootCmd.Execute())
+
+		require.Equal(t, readPage(t, meta0Updated, 0, pageSize), readPage(t, output, 0, pageSize), "the first meta page was modified")
+		m, _, err = command.ReadMetaPageAt(output, 1, uint32(pageSize))
+		require.NoError(t, err)
+		require.NoError(t, m.Validate())
+		require.Equal(t, common.Pgid(40), m.Freelist())
+	})
+
 	t.Run("update with both meta pages invalid", func(t *testing.T) {
 		bothInvalid := filepath.Join(t.TempDir(), "db")
 		copy(data[pageSize:2*pageSize], make([]byte, pageSize))
@@ -187,7 +220,7 @@ func TestSurgery_Meta_FirstMetaPageInvalid(t *testing.T) {
 			"--meta-page", "1",
 			"--fields", "freelist:40",
 		})
-		require.ErrorContains(t, rootCmd.Execute(), "both meta pages are invalid")
+		require.ErrorContains(t, rootCmd.Execute(), "can't locate the second meta page")
 		require.Equal(t, make([]byte, pageSize), readPage(t, output, 0, pageSize), "the first meta page was modified")
 	})
 }

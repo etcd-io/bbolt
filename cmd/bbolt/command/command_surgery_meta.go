@@ -155,7 +155,7 @@ func surgeryMetaUpdateFunc(srcDBPath string, cfg surgeryMetaUpdateOptions) error
 		}
 		pageSize = secondMetaPageSize(cfg.outputDBFilePath, m0)
 		if pageSize == 0 {
-			return errors.New("can't locate the second meta page, because both meta pages are invalid")
+			return errors.New("can't locate the second meta page: the page size in the first meta page is 0, and the second meta page is invalid")
 		}
 	}
 
@@ -240,10 +240,11 @@ func updateMetaField(m *common.Meta, fields map[string]uint64) bool {
 // page. The page size of a valid first meta page is used. If the first meta
 // page is invalid, its page size can't be trusted, so the possible page sizes
 // are probed for a valid second meta page, in the same way as bbolt does when
-// opening a db. If none is found, the page size of the first meta page is
-// returned.
+// opening a db. The same is done if the page size is 0, which is what `meta
+// update --meta-page 0` leaves in a zeroed page when pageSize isn't given. If
+// none is found, the page size of the first meta page is returned.
 func secondMetaPageSize(dbPath string, m0 *common.Meta) uint32 {
-	if m0.Validate() == nil {
+	if m0.Validate() == nil && m0.PageSize() != 0 {
 		return m0.PageSize()
 	}
 	for i := 0; i <= 14; i++ {
