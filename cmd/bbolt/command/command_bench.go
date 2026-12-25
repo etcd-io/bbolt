@@ -709,11 +709,13 @@ func (r *benchResults) opDuration() time.Duration {
 
 // opsPerSecond returns average number of read/write operations that can be performed per second.
 func (r *benchResults) opsPerSecond() int {
-	var op = r.opDuration()
-	if op == 0 {
+	ops := r.getCompletedOps()
+	elapsed := r.getDuration()
+	// Preserve the zero result for averages below one nanosecond
+	if ops <= 0 || elapsed < time.Duration(ops) {
 		return 0
 	}
-	return int(time.Second) / int(op)
+	return int(float64(ops) * float64(time.Second) / float64(elapsed))
 }
 
 func printGoBenchResult(w io.Writer, r benchResults, maxLen int, benchName string) {
