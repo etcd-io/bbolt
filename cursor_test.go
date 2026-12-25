@@ -678,6 +678,229 @@ func TestCursor_Last_EmptyPages(t *testing.T) {
 	}
 }
 
+// Ensure that Prev skips over empty intermediate leaf pages left by in-tx deletions.
+func TestCursor_Prev_EmptyMiddlePages(t *testing.T) {
+	cases := []struct {
+		name      string
+		pageSize  int
+		totalKeys int
+		delStart  int
+		delEnd    int
+	}{
+		{name: "page4096", pageSize: 4096, totalKeys: 1000, delStart: 200, delEnd: 800},
+		{name: "page8192", pageSize: 8192, totalKeys: 2000, delStart: 400, delEnd: 1600},
+		{name: "page16384", pageSize: 16384, totalKeys: 4000, delStart: 800, delEnd: 3200},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := btesting.MustCreateDBWithOption(t, &bolt.Options{PageSize: tc.pageSize})
+
+			if err := db.Update(func(tx *bolt.Tx) error {
+				b, err := tx.CreateBucket([]byte("widgets"))
+				if err != nil {
+					return err
+				}
+				for i := 0; i < tc.totalKeys; i++ {
+					if err := b.Put(u64tob(uint64(i)), []byte{}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			// Delete middle keys so intermediate leaf pages become empty in-memory.
+			if err := db.Update(func(tx *bolt.Tx) error {
+				b := tx.Bucket([]byte("widgets"))
+				for i := tc.delStart; i < tc.delEnd; i++ {
+					if err := b.Delete(u64tob(uint64(i))); err != nil {
+						return err
+					}
+				}
+
+				var want []uint64
+				for i := 0; i < tc.delStart; i++ {
+					want = append(want, uint64(i))
+				}
+				for i := tc.delEnd; i < tc.totalKeys; i++ {
+					want = append(want, uint64(i))
+				}
+
+				c := b.Cursor()
+
+				// Full reverse scan from Last() must visit all remaining keys.
+				var gotRev []uint64
+				for k, _ := c.Last(); k != nil; k, _ = c.Prev() {
+					gotRev = append(gotRev, binary.BigEndian.Uint64(k))
+				}
+				if len(gotRev) != len(want) {
+					t.Fatalf("reverse scan count = %d, want %d", len(gotRev), len(want))
+				}
+				for i := range want {
+					if gotRev[len(gotRev)-1-i] != want[i] {
+						t.Fatalf("reverse scan mismatch at %d: got %d, want %d", i, gotRev[len(gotRev)-1-i], want[i])
+					}
+				}
+
+				// After hitting the beginning, Next() should continue from the second key (issue #733).
+				if k, _ := c.Next(); !bytes.Equal(k, u64tob(1)) {
+					t.Fatalf("Next() after Prev() hit beginning = %x, want %x", k, u64tob(1))
+				}
+
+				beforeGap := uint64(tc.delStart - 1)
+				afterGap := uint64(tc.delEnd)
+				midGap := uint64((tc.delStart + tc.delEnd) / 2)
+
+				// Seek to the first key after the empty gap, then Prev() must cross the gap.
+				if k, _ := c.Seek(u64tob(afterGap)); !bytes.Equal(k, u64tob(afterGap)) {
+					t.Fatalf("Seek(%d) = %x, want %x", afterGap, k, u64tob(afterGap))
+				}
+				if k, _ := c.Prev(); !bytes.Equal(k, u64tob(beforeGap)) {
+					t.Fatalf("Prev() after Seek(%d) = %x, want %x", afterGap, k, u64tob(beforeGap))
+				}
+				if k, _ := c.Next(); !bytes.Equal(k, u64tob(afterGap)) {
+					t.Fatalf("Next() after crossing gap backward = %x, want %x", k, u64tob(afterGap))
+				}
+
+				// Seek into the deleted middle range lands on afterGap; Prev() must still return beforeGap.
+				if k, _ := c.Seek(u64tob(midGap)); !bytes.Equal(k, u64tob(afterGap)) {
+					t.Fatalf("Seek(%d) = %x, want %x", midGap, k, u64tob(afterGap))
+				}
+				if k, _ := c.Prev(); !bytes.Equal(k, u64tob(beforeGap)) {
+					t.Fatalf("Prev() after Seek(%d) = %x, want %x", midGap, k, u64tob(beforeGap))
+				}
+
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Ensure that Prev() at the start of a bucket with empty leading pages returns nil
+// and parks the cursor at the first non-empty key so Next() advances properly.
+func TestCursor_Prev_EmptyLeadingPages(t *testing.T) {
+	cases := []struct {
+		name      string
+		pageSize  int
+		totalKeys int
+		delEnd    int
+	}{
+		{name: "page4096", pageSize: 4096, totalKeys: 1000, delEnd: 600},
+		{name: "page8192", pageSize: 8192, totalKeys: 2000, delEnd: 1200},
+		{name: "page16384", pageSize: 16384, totalKeys: 4000, delEnd: 2400},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := btesting.MustCreateDBWithOption(t, &bolt.Options{PageSize: tc.pageSize})
+
+			if err := db.Update(func(tx *bolt.Tx) error {
+				b, err := tx.CreateBucket([]byte("widgets"))
+				if err != nil {
+					return err
+				}
+				for i := 0; i < tc.totalKeys; i++ {
+					if err := b.Put(u64tob(uint64(i)), []byte{}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := db.Update(func(tx *bolt.Tx) error {
+				b := tx.Bucket([]byte("widgets"))
+				for i := 0; i < tc.delEnd; i++ {
+					if err := b.Delete(u64tob(uint64(i))); err != nil {
+						return err
+					}
+				}
+
+				firstRemaining := uint64(tc.delEnd)
+				c := b.Cursor()
+				if k, _ := c.First(); !bytes.Equal(k, u64tob(firstRemaining)) {
+					t.Fatalf("First() = %x, want %x", k, u64tob(firstRemaining))
+				}
+				if k, v := c.Prev(); k != nil || v != nil {
+					t.Fatalf("Prev() at first remaining key = (%x, %x), want (nil, nil)", k, v)
+				}
+				if k, _ := c.Next(); !bytes.Equal(k, u64tob(firstRemaining+1)) {
+					t.Fatalf("Next() after Prev() at start = %x, want %x", k, u64tob(firstRemaining+1))
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Ensure that Last() does not hang when all leaf pages in a multi-page bucket
+// have been emptied in the current transaction.
+func TestCursor_Last_AllEmptyPages(t *testing.T) {
+	cases := []struct {
+		name      string
+		pageSize  int
+		totalKeys int
+	}{
+		{name: "page4096", pageSize: 4096, totalKeys: 1000},
+		{name: "page8192", pageSize: 8192, totalKeys: 2000},
+		{name: "page16384", pageSize: 16384, totalKeys: 4000},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := btesting.MustCreateDBWithOption(t, &bolt.Options{PageSize: tc.pageSize})
+
+			if err := db.Update(func(tx *bolt.Tx) error {
+				b, err := tx.CreateBucket([]byte("widgets"))
+				if err != nil {
+					return err
+				}
+				for i := 0; i < tc.totalKeys; i++ {
+					if err := b.Put(u64tob(uint64(i)), []byte{}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := db.Update(func(tx *bolt.Tx) error {
+				b := tx.Bucket([]byte("widgets"))
+				for i := 0; i < tc.totalKeys; i++ {
+					if err := b.Delete(u64tob(uint64(i))); err != nil {
+						return err
+					}
+				}
+
+				c := b.Cursor()
+				if k, v := c.Last(); k != nil || v != nil {
+					t.Fatalf("Last() on emptied bucket = (%x, %x), want (nil, nil)", k, v)
+				}
+				if k, v := c.Prev(); k != nil || v != nil {
+					t.Fatalf("Prev() after Last() on emptied bucket = (%x, %x), want (nil, nil)", k, v)
+				}
+				if k, v := c.Next(); k != nil || v != nil {
+					t.Fatalf("Next() after Last() on emptied bucket = (%x, %x), want (nil, nil)", k, v)
+				}
+				if k, v := c.First(); k != nil || v != nil {
+					t.Fatalf("First() on emptied bucket = (%x, %x), want (nil, nil)", k, v)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // Ensure that a Tx can iterate over all elements in a bucket.
 func TestCursor_QuickCheck(t *testing.T) {
 	f := func(items testdata) bool {
