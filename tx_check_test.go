@@ -358,6 +358,18 @@ func TestTx_RecursivelyCheckPages_CorruptedLeaf(t *testing.T) {
 	require.Len(t, path1, 1, "Expected only one page that contains key:'0451'")
 
 	srcPage := path1[0][len(path1[0])-1]
+
+	// Find the key that follows the one of the leaf page in its parent.
+	parent, _, err := guts_cli.ReadPage(db.Path(), uint64(path1[0][len(path1[0])-2]))
+	require.NoError(t, err)
+	var nextKey []byte
+	for i := uint16(0); i+1 < parent.Count(); i++ {
+		if parent.BranchPageElement(i).Pgid() == srcPage {
+			nextKey = parent.BranchPageElement(i + 1).Key()
+		}
+	}
+	require.NotNil(t, nextKey, "the page must not be the last one of its parent")
+
 	p, pbuf, err := guts_cli.ReadPage(db.Path(), uint64(srcPage))
 	require.NoError(t, err)
 	require.Positive(t, p.Count(), "page must be not empty")
@@ -373,7 +385,7 @@ func TestTx_RecursivelyCheckPages_CorruptedLeaf(t *testing.T) {
 			errors = append(errors, err)
 		}
 		require.Len(t, errors, 2)
-		require.ErrorContains(t, errors[0], fmt.Sprintf("leaf page(%v) needs to be < than key of the next element in ancestor", srcPage))
+		require.ErrorContains(t, errors[0], fmt.Sprintf("leaf page(%v) needs to be < than key of the next element in ancestor (hex)%x.", srcPage, nextKey))
 		require.ErrorContains(t, errors[1], fmt.Sprintf("leaf page(%v) needs to be > (found <) than previous element", srcPage))
 		return nil
 	}))

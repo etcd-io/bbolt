@@ -245,7 +245,7 @@ func verifyKeyOrder(pgId common.Pgid, pageType string, index int, key []byte, pr
 	}
 	if maxKeyOpen != nil && compareKeys(key, maxKeyOpen) >= 0 {
 		ch <- fmt.Errorf("key[%d]=(hex)%s on %s page(%d) needs to be < than key of the next element in ancestor (hex)%s. Pages stack: %v",
-			index, keyToString(key), pageType, pgId, keyToString(previousKey), pagesStack)
+			index, keyToString(key), pageType, pgId, keyToString(maxKeyOpen), pagesStack)
 	}
 }
 
