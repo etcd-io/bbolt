@@ -366,3 +366,94 @@ func readFreelistPageIds(path string) ([]common.Pgid, error) {
 
 	return p.FreelistPageIds(), nil
 }
+
+// ensures that no transaction succeeds after a failed sync, even though
+// all the later syncs succeed.
+func TestFailpoint_SyncFileFail(t *testing.T) {
+	testCases := []struct {
+		name string
+		// failedSync is the sync which fails while committing the first
+		// transaction. The file is synced once it has grown, after writing
+		// the data pages, and after writing the meta page.
+		failedSync int
+	}{
+		{name: "grow", failedSync: 1},
+		{name: "data pages", failedSync: 2},
+		{name: "meta page", failedSync: 3},
+	}
+	for _, tc := range testCases {
+		for _, noFreelistSync := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/noFreelistSync=%t", tc.name, noFreelistSync), func(t *testing.T) {
+				f := filepath.Join(t.TempDir(), "db")
+				options := &bolt.Options{NoFreelistSync: noFreelistSync}
+				db, err := bolt.Open(f, 0600, options)
+				require.NoError(t, err)
+
+				failSync(t, tc.failedSync)
+				err = db.Update(func(tx *bolt.Tx) error {
+					_, err := tx.CreateBucket([]byte("data"))
+					return err
+				})
+				require.ErrorIs(t, err, errors.ErrDatabaseSyncFailed)
+				require.ErrorContains(t, err, "sync somehow failed")
+				requireSyncFailed(t, db)
+
+				require.NoError(t, db.Close())
+				for _, writable := range []bool{false, true} {
+					_, err = db.Begin(writable)
+					require.ErrorIs(t, err, errors.ErrDatabaseNotOpen)
+				}
+				db, err = bolt.Open(f, 0600, options)
+				require.NoError(t, err)
+				defer db.Close()
+				require.NoError(t, db.Update(func(tx *bolt.Tx) error {
+					_, err := tx.CreateBucketIfNotExists([]byte("data"))
+					return err
+				}))
+			})
+		}
+	}
+}
+
+func TestFailpoint_SyncFileFail_With_OpenTx(t *testing.T) {
+	for _, noSync := range []bool{false, true} {
+		t.Run(fmt.Sprintf("noSync=%t", noSync), func(t *testing.T) {
+			db, err := bolt.Open(filepath.Join(t.TempDir(), "db"), 0600, &bolt.Options{NoSync: noSync})
+			require.NoError(t, err)
+			defer db.Close()
+
+			tx, err := db.Begin(true)
+			require.NoError(t, err)
+			_, err = tx.CreateBucket([]byte("data"))
+			require.NoError(t, err)
+
+			failSync(t, 1)
+			require.ErrorIs(t, db.Sync(), errors.ErrDatabaseSyncFailed)
+			require.ErrorIs(t, tx.Commit(), errors.ErrDatabaseSyncFailed)
+			requireSyncFailed(t, db)
+		})
+	}
+}
+
+// failSync makes only the n-th sync from now on fail.
+func failSync(t *testing.T, n int) {
+	terms := `1*return("sync somehow failed")`
+	if n > 1 {
+		terms = fmt.Sprintf("%d*off->%s", n-1, terms)
+	}
+	require.NoError(t, gofail.Enable("syncFileError", terms))
+	t.Cleanup(func() {
+		require.NoError(t, gofail.Disable("syncFileError"))
+	})
+}
+
+func requireSyncFailed(t *testing.T, db *bolt.DB) {
+	require.ErrorIs(t, db.Sync(), errors.ErrDatabaseSyncFailed)
+	for _, writable := range []bool{false, true} {
+		tx, err := db.Begin(writable)
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+		require.ErrorIs(t, err, errors.ErrDatabaseSyncFailed)
+	}
+}

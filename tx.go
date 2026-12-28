@@ -191,6 +191,12 @@ func (tx *Tx) Commit() (err error) {
 		return berrors.ErrTxNotWritable
 	}
 
+	// Exit if the data file failed to sync after this transaction began.
+	if err = tx.db.syncFailure(); err != nil {
+		tx.rollback()
+		return err
+	}
+
 	// TODO(benbjohnson): Use vectorized I/O to write out dirty pages.
 
 	// Rebalance nodes which have had deletions.
@@ -568,7 +574,7 @@ func (tx *Tx) write() error {
 	// Ignore file sync if flag is set on DB.
 	if !tx.db.NoSync || common.IgnoreNoSync {
 		// gofail: var beforeSyncDataPages struct{}
-		if err := fdatasync(tx.db); err != nil {
+		if err := tx.db.syncFile(fdatasync); err != nil {
 			lg.Errorf("[GOOS: %s, GOARCH: %s] fdatasync failed: %v", runtime.GOOS, runtime.GOARCH, err)
 			return err
 		}
@@ -615,7 +621,7 @@ func (tx *Tx) writeMeta() error {
 	tx.db.metalock.Unlock()
 	if !tx.db.NoSync || common.IgnoreNoSync {
 		// gofail: var beforeSyncMetaPage struct{}
-		if err := fdatasync(tx.db); err != nil {
+		if err := tx.db.syncFile(fdatasync); err != nil {
 			lg.Errorf("[GOOS: %s, GOARCH: %s] fdatasync failed: %v", runtime.GOOS, runtime.GOARCH, err)
 			return err
 		}
