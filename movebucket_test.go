@@ -588,3 +588,18 @@ func TestBucket_MoveBucket_PreservesSequence(t *testing.T) {
 		return nil
 	}))
 }
+
+func TestBucket_MoveBucket_NilDestination(t *testing.T) {
+	db := btesting.MustCreateDB(t)
+	err := db.Update(func(tx *bbolt.Tx) error {
+		src, err := tx.CreateBucket([]byte("src"))
+		if err != nil {
+			return err
+		}
+		if _, err := src.CreateBucket([]byte("child")); err != nil {
+			return err
+		}
+		return src.MoveBucket([]byte("child"), nil)
+	})
+	require.ErrorContains(t, err, "destination bucket is nil")
+}

@@ -372,6 +372,9 @@ func (b *Bucket) DeleteBucket(key []byte) (err error) {
 //  3. or the key represents a non-bucket value;
 //  4. the source and destination buckets are the same.
 func (b *Bucket) MoveBucket(key []byte, dstBucket *Bucket) (err error) {
+	if dstBucket == nil {
+		return fmt.Errorf("destination bucket is nil")
+	}
 	lg := b.tx.db.Logger()
 	if lg != discardLogger {
 		lg.Debugf("Moving bucket %q", key)
