@@ -1,7 +1,10 @@
 package bbolt
 
 import (
+	stderrors "errors"
+	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -340,5 +343,53 @@ func TestForEachOverflowRead(t *testing.T) {
 			})
 			require.Equal(t, tc.expected, got)
 		})
+	}
+}
+
+func TestOpen_CheckMetaPages(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db")
+	db, err := Open(path, 0600, nil)
+	require.NoError(t, err)
+	pageSize := db.pageSize
+
+	stale, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, db.Update(func(tx *Tx) error {
+		_, err := tx.CreateBucket([]byte("data"))
+		return err
+	}))
+	require.NoError(t, db.Close())
+	current, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	errRead := stderrors.New("read failed")
+	testCases := []struct {
+		name        string
+		buf         []byte
+		err         error
+		expectedErr error
+	}{
+		{name: "same meta pages", buf: current[:2*pageSize]},
+		{name: "stale meta page on disk", buf: stale[:2*pageSize], expectedErr: errors.ErrMetaPageMismatch},
+		{name: "direct read fails", err: errRead, expectedErr: errRead},
+		{name: "direct read isn't supported"},
+	}
+	for _, tc := range testCases {
+		for _, readOnly := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/readOnly=%t", tc.name, readOnly), func(t *testing.T) {
+				orig := readMetaPages
+				defer func() { readMetaPages = orig }()
+				readMetaPages = func(_ *os.File, size int) ([]byte, error) {
+					assert.Equal(t, pageSize, size)
+					return tc.buf, tc.err
+				}
+
+				db, err := Open(path, 0600, &Options{ReadOnly: readOnly})
+				if db != nil {
+					defer db.Close()
+				}
+				require.ErrorIs(t, err, tc.expectedErr)
+			})
+		}
 	}
 }

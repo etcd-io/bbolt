@@ -27,6 +27,17 @@ var (
 	// ErrTimeout is returned when a database cannot obtain an exclusive lock
 	// on the data file after the timeout passed to Open().
 	ErrTimeout = errors.New("timeout")
+
+	// ErrDatabaseSyncFailed is returned when syncing the data file to disk
+	// failed. It is unknown which writes reached the disk, so no further
+	// transactions can be started until the database is closed and reopened.
+	ErrDatabaseSyncFailed = errors.New("database sync failed, close and reopen the database")
+
+	// ErrMetaPageMismatch is returned when opening a database whose meta pages
+	// in the page cache differ from the ones on disk, which is the result of an
+	// earlier failure to write them. The page cache outlives the process, so
+	// the machine needs to be restarted before the database is opened again.
+	ErrMetaPageMismatch = errors.New("meta pages in page cache and on disk differ, restart the machine before opening the database again")
 )
 
 // These errors can occur when beginning or committing a Tx.
