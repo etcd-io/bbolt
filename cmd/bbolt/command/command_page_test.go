@@ -3,6 +3,8 @@ package command_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -96,4 +98,53 @@ func TestPageCommand_NoArgs(t *testing.T) {
 	rootCmd.SetArgs([]string{"page"})
 	err := rootCmd.Execute()
 	require.ErrorContains(t, err, expErr.Error())
+}
+
+// TestPageCommand_AllPagesWithActiveMetaPage1 ensures that `page --all`
+// prints every page below the high water mark of the active meta page,
+// even when it is meta page 1 and meta page 0 has a lower high water mark.
+func TestPageCommand_AllPagesWithActiveMetaPage1(t *testing.T) {
+	db := btesting.MustCreateDBWithOption(t, &bolt.Options{PageSize: 4096})
+
+	// txid 2 is written to meta page 0.
+	require.NoError(t, db.Update(func(tx *bolt.Tx) error {
+		_, err := tx.CreateBucket([]byte("data"))
+		return err
+	}))
+	// txid 3 is written to meta page 1, and grows the db.
+	require.NoError(t, db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte("data")).Put([]byte("key"), make([]byte, 64*1024))
+	}))
+
+	var pageIDs []int
+	require.NoError(t, db.View(func(tx *bolt.Tx) error {
+		for id := 0; ; {
+			p, err := tx.Page(id)
+			require.NoError(t, err)
+			if p == nil {
+				return nil
+			}
+			pageIDs = append(pageIDs, id)
+			id++
+			if p.Type != "free" {
+				id += p.OverflowCount
+			}
+		}
+	}))
+	db.Close()
+
+	defer requireDBNoChange(t, dbData(t, db.Path()), db.Path())
+
+	rootCmd := command.NewRootCommand()
+	outBuf := &bytes.Buffer{}
+	rootCmd.SetOut(outBuf)
+	rootCmd.SetArgs([]string{"page", db.Path(), "--all"})
+	require.NoError(t, rootCmd.Execute())
+
+	out := outBuf.String()
+	require.NotContains(t, out, "failed")
+	for _, id := range pageIDs {
+		require.Contains(t, out, fmt.Sprintf("Page ID:    %d\n", id))
+	}
+	require.Equal(t, len(pageIDs), strings.Count(out, "Page ID:"))
 }
