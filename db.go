@@ -146,6 +146,8 @@ type DB struct {
 	rwtx     *Tx
 	stats    *Stats
 
+	prefetchEnabled bool
+
 	freelist     fl.Interface
 	freelistLoad sync.Once
 
@@ -255,6 +257,7 @@ func Open(path string, mode os.FileMode, options *Options) (db *DB, err error) {
 		return nil, err
 	}
 	db.path = db.file.Name()
+	db.prefetchEnabled = prefetchSupported && prefetchFileSupported(db.file)
 
 	// Lock file so that other processes using Bolt in read-write mode cannot
 	// use the database  at the same time. This would cause corruption since
@@ -1154,7 +1157,7 @@ func (db *DB) page(id common.Pgid) *common.Page {
 func (db *DB) prefetchChildren(p *common.Page, hwm common.Pgid) {
 	// There is no point in locating the pages if the kernel can't be told
 	// about them.
-	if !prefetchSupported || !p.IsBranchPage() {
+	if !db.prefetchEnabled || !p.IsBranchPage() {
 		return
 	}
 
@@ -1203,7 +1206,7 @@ func (db *DB) prefetchChildren(p *common.Page, hwm common.Pgid) {
 // in the given leaf page, starting from the given element, are about to be
 // read. An inline bucket has no page of its own.
 func (db *DB) prefetchBucketRoots(p *common.Page, from int) {
-	if !prefetchSupported {
+	if !db.prefetchEnabled {
 		return
 	}
 
