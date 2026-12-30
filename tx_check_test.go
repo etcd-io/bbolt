@@ -424,12 +424,13 @@ func TestTx_Check_ReachableFreedOverflowPage(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, flPage.IsFreelistPage())
 
-	ids := append([]common.Pgid(nil), flPage.FreelistPageIds()...)
+	fl := freelist.NewArrayFreelist()
+	fl.Read(flPage)
+	ids := fl.FreeAndPendingPages()
 	t.Log("Intentionally add a reachable page ID into the free list")
 	ids = append(ids, overflowPageId)
 	slices.Sort(ids)
-	fl := freelist.NewArrayFreelist()
-	fl.Init(ids)
+	fl.InitFromPageIds(ids)
 	fl.Write(flPage)
 	require.NoError(t, guts_cli.WritePage(path, flBuf))
 
@@ -512,9 +513,6 @@ func TestTx_Check_EmptyBranchPage(t *testing.T) {
 
 // mustReadFreelist reads the freelist in the db file and returns the free
 // pages, along with the pages that the freelist itself is stored in.
-//
-// TODO: read the freelist with the codec once it is extracted, see
-// https://github.com/etcd-io/bbolt/pull/1344.
 func mustReadFreelist(t testing.TB, path string) (freePages, freelistPages []common.Pgid) {
 	meta, _, err := guts_cli.GetActiveMetaPage(path)
 	require.NoError(t, err)
@@ -523,7 +521,9 @@ func mustReadFreelist(t testing.TB, path string) (freePages, freelistPages []com
 	require.NoError(t, err)
 	require.True(t, freelistPage.IsFreelistPage())
 
-	freePages = slices.Sorted(slices.Values(freelistPage.FreelistPageIds()))
+	fl := freelist.NewArrayFreelist()
+	fl.Read(freelistPage)
+	freePages = fl.FreeAndPendingPages()
 	for i := common.Pgid(0); i <= common.Pgid(freelistPage.Overflow()); i++ {
 		freelistPages = append(freelistPages, meta.Freelist()+i)
 	}
