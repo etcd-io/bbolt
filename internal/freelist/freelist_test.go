@@ -612,6 +612,72 @@ func Test_freelist_ReadIDs_and_getFreePageIDs(t *testing.T) {
 
 }
 
+func TestFreelist_InitEmptyClearsStaleCache(t *testing.T) {
+	factories := map[string]func() Interface{
+		"array":   NewArrayFreelist,
+		"hashmap": NewHashMapFreelist,
+	}
+
+	for name, newFL := range factories {
+		t.Run(name+"/Init", func(t *testing.T) {
+			f := newFL()
+			f.Init(common.Pgids{2, 3, 4})
+			f.Free(common.Txid(10), common.NewPage(8, common.LeafPageFlag, 0, 0))
+			require.True(t, f.Freed(2))
+			require.True(t, f.Freed(8))
+
+			// Re-initializing with an empty available list must clear stale available
+			// entries from cache while keeping pending pages indexed.
+			f.Init(common.Pgids{})
+			require.False(t, f.Freed(2))
+			require.False(t, f.Freed(3))
+			require.False(t, f.Freed(4))
+			require.True(t, f.Freed(8))
+
+			// Freeing page 2 again must succeed without panicking ("page 2 already freed").
+			require.NotPanics(t, func() {
+				f.Free(common.Txid(11), common.NewPage(2, common.LeafPageFlag, 0, 0))
+			})
+			require.True(t, f.Freed(2))
+		})
+
+		t.Run(name+"/NoSyncReload_all_pending", func(t *testing.T) {
+			f := newFL()
+			f.Init(common.Pgids{2, 3})
+			f.Free(common.Txid(10), common.NewPage(8, common.LeafPageFlag, 0, 0))
+
+			// Reloading with only pending page IDs produces an empty available list.
+			f.NoSyncReload(common.Pgids{8})
+			require.False(t, f.Freed(2))
+			require.False(t, f.Freed(3))
+			require.True(t, f.Freed(8))
+			require.NotPanics(t, func() {
+				f.Free(common.Txid(11), common.NewPage(2, common.LeafPageFlag, 0, 0))
+			})
+		})
+
+		t.Run(name+"/Reload_empty_page", func(t *testing.T) {
+			emptyFL := newFL()
+			emptyFL.Init(common.Pgids{})
+			buf := make([]byte, 4096)
+			emptyPage := common.LoadPage(buf)
+			emptyFL.Write(emptyPage)
+
+			f := newFL()
+			f.Init(common.Pgids{2, 3})
+			f.Free(common.Txid(10), common.NewPage(8, common.LeafPageFlag, 0, 0))
+
+			f.Reload(emptyPage)
+			require.False(t, f.Freed(2))
+			require.False(t, f.Freed(3))
+			require.True(t, f.Freed(8))
+			require.NotPanics(t, func() {
+				f.Free(common.Txid(11), common.NewPage(2, common.LeafPageFlag, 0, 0))
+			})
+		})
+	}
+}
+
 // newTestFreelist get the freelist type from env and initial the freelist
 func newTestFreelist() Interface {
 	if env := os.Getenv(TestFreelistType); env == "hashmap" {
