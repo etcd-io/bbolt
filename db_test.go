@@ -256,9 +256,13 @@ func TestOpen_ReadPageSize_FromMeta1_Given(t *testing.T) {
 		// Close the database
 		db.MustClose()
 
-		// Read data file.
-		buf, err := os.ReadFile(path)
-		require.NoError(t, err)
+		// Read data file. On Plan 9, the lock can last a moment longer than Close.
+		var buf []byte
+		var err error
+		require.Eventually(t, func() bool {
+			buf, err = os.ReadFile(path)
+			return err == nil
+		}, 5*time.Second, 10*time.Millisecond)
 
 		// Rewrite meta pages.
 		if i%3 == 0 {
