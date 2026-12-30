@@ -30,9 +30,11 @@ func flock(db *DB, exclusive bool, timeout time.Duration) error {
 		// Attempt to obtain an exclusive lock.
 		lock := syscall.Flock_t{Type: lockType}
 		err := syscall.FcntlFlock(fd, syscall.F_SETLK, &lock)
+		// POSIX allows F_SETLK to fail with either EACCES or EAGAIN when a
+		// conflicting lock is held; AIX reports EACCES.
 		if err == nil {
 			return nil
-		} else if err != syscall.EAGAIN && err != syscall.EACCES { // AIX returns EACCES for a held lock
+		} else if err != syscall.EAGAIN && err != syscall.EACCES {
 			return err
 		}
 
